@@ -1,58 +1,46 @@
-# SERVICES: PANARA
+# SERVICES: PANARA (HTTP-Only Architecture)
 
 ## 1. Peta Domain & Arsitektur Layanan
 
-Seluruh sistem dibagi ke dalam **10 domain fungsional** yang namanya memetakan langsung ke struktur folder _repository_ dan rute API:
+Seluruh sistem dibagi ke dalam **10 domain fungsional** berbentuk **HTTP Service** (REST & SSE) yang berkomunikasi secara sinkron melalui HTTP (eksternal via `api-gateway` dan internal antar-layanan via _internal HTTP endpoints_), tanpa ketergantungan pada layanan GCP seperti Pub/Sub, Cloud Scheduler, maupun Cloud Storage:
 
 1. **`auth`** — Autentikasi, rotasi _refresh token_, dan pencabutan sesi instan.
 2. **`users`** — Profil masyarakat umum (_citizen_) dan manajemen operator Admin wilayah.
 3. **`regions`** — Master hierarki wilayah Kemendagri dan faktor pengali kemahalan daerah (`ikk_index`).
 4. **`budgets`** — Data pagu vs. realisasi makro untuk Peta Indonesia dan _Sankey Diagram_.
 5. **`receipts`** — Transaksi belanja pemerintah (_Nota Kas / Digital Public Receipt_) dan _Price Reality Check_.
-6. **`ingestion`** — Unggah berkas massal (CSV/XLSX/PDF), ekstraksi dokumen, dan sinkronisasi API pusat.
+6. **`ingestion`** — Unggah berkas massal (CSV/XLSX/PDF), ekstraksi dokumen via HTTP, dan sinkronisasi API pusat.
 7. **`news`** — Publikasi berita realisasi anggaran (_Civic News_) yang tertaut ke Nota Kas.
-8. **`feedbacks`** — Komentar/laporan warga, sistem _upvote_, klarifikasi resmi Admin, dan penyamaran PII.
-9. **`audit`** — Pencatatan rekam jejak perubahan data Admin secara permanen (_immutable_).
+8. **`feedbacks`** — Komentar/laporan warga, sistem _upvote_, klarifikasi resmi Admin, dan penyamaran PII via HTTP.
+9. **`audit`** — Pencatatan rekam jejak perubahan data Admin secara permanen (_immutable_) melalui HTTP internal & publik.
 10. **`ai`** — Asisten audit forensik berbasis AI (_Fase 2 / V2_).
 
 ```mermaid
 flowchart TD
     Client[Frontend Web - React] --> Gateway[api-gateway<br/>HTTP Reverse Proxy & Rate Limiter]
 
-    subgraph HTTP_Services [HTTP REST & SSE Services - Golang Gin]
-        Gateway --> AuthSvc[1. auth-service]
-        Gateway --> UserSvc[2. user-service]
-        Gateway --> RegionSvc[3. region-service]
-        Gateway --> BudgetSvc[4. budget-service]
-        Gateway --> ReceiptSvc[5. receipt-service]
-        Gateway --> IngestSvc[6. ingestion-service]
-        Gateway --> NewsSvc[7. news-service]
-        Gateway --> FeedbackSvc[8. feedback-service]
-        Gateway --> AuditSvc[9. audit-service]
-        Gateway --> AISvc[10. ai-auditor-service - V2]
-    end
+    subgraph HTTP_Services [HTTP REST & SSE Services]
+        Gateway --> AuthSvc[1. auth-service<br/>HTTP REST]
+        Gateway --> UserSvc[2. user-service<br/>HTTP REST]
+        Gateway --> RegionSvc[3. region-service<br/>HTTP REST]
+        Gateway --> BudgetSvc[4. budget-service<br/>HTTP REST]
+        Gateway --> ReceiptSvc[5. receipt-service<br/>HTTP REST]
+        Gateway --> IngestSvc[6. ingestion-service<br/>HTTP REST]
+        Gateway --> NewsSvc[7. news-service<br/>HTTP REST]
+        Gateway --> FeedbackSvc[8. feedback-service<br/>HTTP REST]
+        Gateway --> AuditSvc[9. audit-service<br/>HTTP REST]
+        Gateway --> AISvc[10. ai-auditor-service - V2<br/>HTTP REST & SSE]
 
-    subgraph Async_Workers [Non-HTTP Background Workers]
-        PubSub((Google Cloud Pub/Sub))
-        Cron((Cloud Scheduler))
-
-        IngestSvc -->|Publish Upload Event| PubSub
-        FeedbackSvc -->|Publish PDF Evidence| PubSub
-        ReceiptSvc -->|Publish Receipt Event| PubSub
-        HTTP_Services -->|Publish Mutation Log| PubSub
-
-        PubSub --> DocWorker[document-extraction-worker<br/>Non-HTTP Python]
-        PubSub --> PIIWorker[pii-redaction-worker<br/>Non-HTTP Python]
-        PubSub --> AggWorker[aggregation-refresh-worker<br/>Non-HTTP Golang]
-        PubSub --> AuditSvc
-
-        Cron -->|Daily Trigger| SyncWorker[external-api-sync-worker<br/>Non-HTTP Golang]
+        ReceiptSvc -.->|Internal HTTP| AuditSvc
+        BudgetSvc -.->|Internal HTTP| AuditSvc
+        NewsSvc -.->|Internal HTTP| AuditSvc
+        FeedbackSvc -.->|Internal HTTP| AuditSvc
+        UserSvc -.->|Internal HTTP| AuditSvc
+        IngestSvc -.->|Internal HTTP| AuditSvc
     end
 
     HTTP_Services --> PG[(PostgreSQL + pgvector)]
     HTTP_Services --> Redis[(Redis Cache & Denylist)]
-    Async_Workers --> PG
-    Async_Workers --> Redis
 ```
 
 ---
@@ -61,18 +49,18 @@ flowchart TD
 
 ### Domain 1: `auth` — `auth-service`
 
-- **Tipe Layanan:** HTTP REST Service (_Synchronous_ — Golang/Gin)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
 - **Tabel Database:** `users`, `admins`, `refresh_tokens` (+ Redis untuk _blacklist_ `jti`).
 - **Deskripsi:**
-  - **Apa itu:** Layanan gerbang autentikasi dan manajemen sesi untuk warga maupun Admin pemerintah.
-  - **Untuk apa:** Mengatur proses login, penerbitan _Access Token_ JWT berumur pendek (15 menit), rotasi _Refresh Token_ melalui `HttpOnly Cookie`, deteksi pencurian token (_reuse detection_), serta _logout_ paksa per perangkat.
-  - **Bagaimana cara kerjanya:** Saat login berhasil, token lama di-hash (`SHA-256`) dan disimpan ke tabel `refresh_tokens` dalam satu `family_id`. Setiap kali _refresh_ dipanggil, token lama ditandai `ROTATED` dan diganti token baru. Jika token lama dipakai ulang, seluruh `family_id` langsung dicabut (`REUSE_DETECTED`). Saat _logout_, klaim `jti` dari _access token_ dimasukkan ke Redis dengan TTL 15 menit agar akses langsung mati seketika.
+- **Apa itu:** Layanan gerbang autentikasi dan manajemen sesi untuk warga maupun Admin pemerintah.
+- **Untuk apa:** Mengatur proses login, penerbitan _Access Token_ JWT berumur pendek (15 menit), rotasi _Refresh Token_ melalui `HttpOnly Cookie`, deteksi pencurian token (_reuse detection_), serta _logout_ paksa per perangkat.
+- **Bagaimana cara kerjanya:** Saat login berhasil, token lama di-hash (`SHA-256`) dan disimpan ke tabel `refresh_tokens` dalam satu `family_id`. Setiap kali _refresh_ dipanggil, token lama ditandai `ROTATED` dan diganti token baru. Jika token lama dipakai ulang, seluruh `family_id` langsung dicabut (`REUSE_DETECTED`). Saat _logout_, klaim `jti` dari _access token_ dimasukkan ke Redis dengan TTL 15 menit agar akses langsung mati seketika.
 
 #### Daftar HTTP Endpoint (`auth-service`)
 
 | Method   | Endpoint Path                       | Hak Akses       | Deskripsi & Cara Kerja                                                                                                              |
-| :------- | :---------------------------------- | :-------------- | :---------------------------------------------------------------------------------------------------------------------------------- |
+| -------- | ----------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `POST`   | `/api/v1/auth/user/oauth`           | Public          | Login/registrasi warga menggunakan token Google OAuth; menyetel `HttpOnly` cookie _refresh token_ dan mengembalikan _access token_. |
 | `POST`   | `/api/v1/auth/admin/login`          | Public          | Login Admin instansi menggunakan email dinas dan kata sandi; mengembalikan _access token_ berisi klaim `region_code`.               |
 | `POST`   | `/api/v1/auth/refresh`              | Public (Cookie) | Memvalidasi `HttpOnly` cookie _refresh token_, melakukan rotasi token di database, dan menerbitkan _access token_ baru.             |
@@ -84,209 +72,204 @@ flowchart TD
 
 ### Domain 2: `users` — `user-service`
 
-- **Tipe Layanan:** HTTP REST Service (_Synchronous_ — Golang/Gin)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
 - **Tabel Database:** `users`, `admins`, `refresh_tokens`.
 - **Deskripsi:**
-  - **Apa itu:** Layanan manajemen profil masyarakat umum (_citizen_) dan akun operator Admin pemerintah.
-  - **Untuk apa:** Mengelola biodata tampilan warga dan mengatur siklus hidup akun Admin instansi (pembuatan akun operator daerah baru serta penonaktifan instan apabila pejabat dimutasi).
-  - **Bagaimana cara kerjanya:** Memisahkan isolasi antara tabel `users` dan `admins`. Ketika akun Admin dinonaktifkan (`is_active = FALSE`), layanan otomatis mencabut seluruh `refresh_tokens` aktif milik Admin tersebut.
+- **Apa itu:** Layanan manajemen profil masyarakat umum (_citizen_) dan akun operator Admin pemerintah.
+- **Untuk apa:** Mengelola biodata tampilan warga dan mengatur siklus hidup akun Admin instansi (pembuatan akun operator daerah baru serta penonaktifan instan apabila pejabat dimutasi).
+- **Bagaimana cara kerjanya:** Memisahkan isolasi antara tabel `users` dan `admins`. Ketika akun Admin dinonaktifkan (`is_active = FALSE`), layanan otomatis mencabut seluruh `refresh_tokens` aktif milik Admin tersebut dan mengirimkan catatan mutasi ke `audit-service` via HTTP internal.
 
 #### Daftar HTTP Endpoint (`user-service`)
 
-| Method  | Endpoint Path               | Hak Akses              | Deskripsi & Cara Kerja                                                                                             |
-| :------ | :-------------------------- | :--------------------- | :----------------------------------------------------------------------------------------------------------------- |
-| `GET`   | `/api/v1/users/me`          | User                   | Mengambil profil lengkap warga yang sedang login.                                                                  |
-| `PATCH` | `/api/v1/users/me`          | User                   | Memperbarui nama tampilan (`full_name`) atau URL foto profil warga.                                                |
-| `GET`   | `/api/v1/admins/me`         | Admin                  | Mengambil profil Admin yang sedang login beserta detail yurisdiksi (`region_code`, `department_name`).             |
-| `GET`   | `/api/v1/admins`            | Admin Pusat / Provinsi | Mengambil daftar operator Admin di bawah hierarki wilayahnya (mendukung filter `?region_code=`).                   |
-| `POST`  | `/api/v1/admins`            | Admin Pusat / Provinsi | Mendaftarkan akun Admin baru untuk wilayah tertentu (`region_code` wajib berada di bawah yurisdiksi pembuat).      |
-| `PATCH` | `/api/v1/admins/:id/status` | Admin Pusat / Provinsi | Mengaktifkan atau menonaktifkan akun Admin (`is_active`); otomatis mencabut seluruh sesi aktif jika dinonaktifkan. |
+| Method  | Endpoint Path               | Hak Akses              | Deskripsi & Cara Kerja                                                                                                                                 |
+| ------- | --------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET`   | `/api/v1/users/me`          | User                   | Mengambil profil lengkap warga yang sedang login.                                                                                                      |
+| `PATCH` | `/api/v1/users/me`          | User                   | Memperbarui nama tampilan (`full_name`) atau URL foto profil warga.                                                                                    |
+| `GET`   | `/api/v1/admins/me`         | Admin                  | Mengambil profil Admin yang sedang login beserta detail yurisdiksi (`region_code`, `department_name`).                                                 |
+| `GET`   | `/api/v1/admins`            | Admin Pusat / Provinsi | Mengambil daftar operator Admin di bawah hierarki wilayahnya (mendukung filter `?region_code=`).                                                       |
+| `POST`  | `/api/v1/admins`            | Admin Pusat / Provinsi | Mendaftarkan akun Admin baru untuk wilayah tertentu (`region_code` wajib berada di bawah yurisdiksi pembuat) dan mengirim log ke `audit-service`.      |
+| `PATCH` | `/api/v1/admins/:id/status` | Admin Pusat / Provinsi | Mengaktifkan atau menonaktifkan akun Admin (`is_active`); otomatis mencabut seluruh sesi aktif jika dinonaktifkan dan mengirim log ke `audit-service`. |
 
 ---
 
 ### Domain 3: `regions` — `region-service`
 
-- **Tipe Layanan:** HTTP REST Service (_Synchronous_ — Golang/Gin)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
 - **Tabel Database:** `regions`.
 - **Deskripsi:**
-  - **Apa itu:** Layanan penyedia master data wilayah pemerintahan Indonesia dan indeks kemahalan daerah.
-  - **Untuk apa:** Menyediakan data navigasi hierarki wilayah (`Pusat` $\rightarrow$ `Provinsi` $\rightarrow$ `Kabupaten/Kota`) dan mengelola nilai **Indeks Kemahalan Konstruksi/Wilayah (`ikk_index`)** dari BPS sebagai kalibrator harga wajar.
-  - **Bagaimana cara kerjanya:** Menggunakan kode wilayah standar Kemendagri (`00`, `32`, `32.75`) dan meng-cache struktur pohon wilayah di Redis karena data wilayah jarang berubah.
+- **Apa itu:** Layanan penyedia master data wilayah pemerintahan Indonesia dan indeks kemahalan daerah.
+- **Untuk apa:** Menyediakan data navigasi hierarki wilayah (`Pusat` $\rightarrow$ `Provinsi` $\rightarrow$ `Kabupaten/Kota`) dan mengelola nilai **Indeks Kemahalan Konstruksi/Wilayah (`ikk_index`)** dari BPS sebagai kalibrator harga wajar.
+- **Bagaimana cara kerjanya:** Menggunakan kode wilayah standar Kemendagri (`00`, `32`, `32.75`) dan meng-cache struktur pohon wilayah di Redis karena data wilayah jarang berubah.
 
 #### Daftar HTTP Endpoint (`region-service`)
 
 | Method  | Endpoint Path                      | Hak Akses   | Deskripsi & Cara Kerja                                                                                                             |
-| :------ | :--------------------------------- | :---------- | :--------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`   | `/api/v1/regions`                  | Public      | Mengambil daftar wilayah datar dengan filter opsional `?level=1\|2\|3`, `?parent_code=32`, atau pencarian `?q=bekasi`.             |
+| ------- | ---------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- | --- | -------------------------------------------------- |
+| `GET`   | `/api/v1/regions`                  | Public      | Mengambil daftar wilayah datar dengan filter opsional `?level=1                                                                    | 2   | 3`, `?parent_code=32`, atau pencarian `?q=bekasi`. |
 | `GET`   | `/api/v1/regions/tree`             | Public      | Mengambil struktur pohon hierarki wilayah lengkap (Pusat $\rightarrow$ Provinsi $\rightarrow$ Kab/Kota) untuk navigasi _dropdown_. |
 | `GET`   | `/api/v1/regions/:region_code`     | Public      | Mengambil detail wilayah tertentu beserta nilai `ikk_index` yang sedang berlaku.                                                   |
-| `PATCH` | `/api/v1/regions/:region_code/ikk` | Admin Pusat | Memperbarui nilai faktor pengali kemahalan daerah (`ikk_index`) berdasarkan rilis tahunan BPS.                                     |
+| `PATCH` | `/api/v1/regions/:region_code/ikk` | Admin Pusat | Memperbarui nilai faktor pengali kemahalan daerah (`ikk_index`) berdasarkan rilis tahunan BPS dan memperbarui _cache_ wilayah.     |
 
 ---
 
 ### Domain 4: `budgets` — `budget-service`
 
-- **Tipe Layanan:** HTTP REST Service (_Synchronous_ — Golang/Gin)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
 - **Tabel / View Database:** `budgets`, `mv_macro_budget_summary` (+ Redis Cache).
 - **Deskripsi:**
-  - **Apa itu:** Layanan analitik anggaran makro yang membandingkan **Dana Disalurkan (`allocated_amount`)** dengan **Dana Dibelanjakan (`spent_amount`)**.
-  - **Untuk apa:** Menyajikan data agregat berkecepatan tinggi untuk komponen visualisasi utama: **Peta Sebaran Indonesia (_Choropleth Map_)**, **Sankey Diagram** aliran dana, sisa mengendap (`unspent_amount`), dan rasio serapan (`absorption_rate`).
-  - **Bagaimana cara kerjanya:** Membaca hasil agregasi dari _Materialized View_ `mv_macro_budget_summary` yang di-cache di Redis agar waktu respons berada di bawah 250 ms.
+- **Apa itu:** Layanan analitik anggaran makro yang membandingkan **Dana Disalurkan (`allocated_amount`)** dengan **Dana Dibelanjakan (`spent_amount`)**.
+- **Untuk apa:** Menyajikan data agregat berkecepatan tinggi untuk komponen visualisasi utama: **Peta Sebaran Indonesia (_Choropleth Map_)**, **Sankey Diagram** aliran dana, sisa mengendap (`unspent_amount`), dan rasio serapan (`absorption_rate`).
+- **Bagaimana cara kerjanya:** Membaca hasil agregasi dari _Materialized View_ `mv_macro_budget_summary` yang di-cache di Redis agar waktu respons berada di bawah 250 ms. Pembaruan _materialized view_ dan _cache_ dilakukan melalui _endpoint_ HTTP internal (`POST /internal/v1/budgets/refresh`) yang dapat dipanggil setelah perubahan data atau secara terjadwal via _cron_ HTTP.
 
 #### Daftar HTTP Endpoint (`budget-service`)
 
-| Method | Endpoint Path                   | Hak Akses      | Deskripsi & Cara Kerja                                                                                                                                                |
-| :----- | :------------------------------ | :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`  | `/api/v1/budgets/macro-summary` | Public         | Mengambil ringkasan pagu, realisasi, rasio serapan, dan jumlah anomali per wilayah untuk **Peta Sebaran Indonesia** (`?fiscal_year=2026&budget_cycle=MURNI&level=2`). |
-| `GET`  | `/api/v1/budgets/sankey`        | Public         | Mengambil data _nodes_ dan _links_ aliran dana dari Pusat $\rightarrow$ Provinsi $\rightarrow$ Kab/Kota $\rightarrow$ Sektor untuk **Sankey Diagram**.                |
-| `GET`  | `/api/v1/budgets`               | Public         | Mengambil rincian pagu dan realisasi per sektor urusan pada wilayah tertentu (`?region_code=32.75&fiscal_year=2026&budget_cycle=MURNI`).                              |
-| `POST` | `/api/v1/budgets`               | Admin (Scoped) | Menambah atau memperbarui (_upsert_) pos pagu & realisasi makro sektor untuk yurisdiksi `region_code` milik Admin.                                                    |
-| `PUT`  | `/api/v1/budgets/:id`           | Admin (Scoped) | Mengoreksi nominal pagu/realisasi pada pos anggaran tertentu (otomatis mengirim event ke `audit-service`).                                                            |
+| Method | Endpoint Path                   | Hak Akses        | Deskripsi & Cara Kerja                                                                                                                                                |
+| ------ | ------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/api/v1/budgets/macro-summary` | Public           | Mengambil ringkasan pagu, realisasi, rasio serapan, dan jumlah anomali per wilayah untuk **Peta Sebaran Indonesia** (`?fiscal_year=2026&budget_cycle=MURNI&level=2`). |
+| `GET`  | `/api/v1/budgets/sankey`        | Public           | Mengambil data _nodes_ dan _links_ aliran dana dari Pusat $\rightarrow$ Provinsi $\rightarrow$ Kab/Kota $\rightarrow$ Sektor untuk **Sankey Diagram**.                |
+| `GET`  | `/api/v1/budgets`               | Public           | Mengambil rincian pagu dan realisasi per sektor urusan pada wilayah tertentu (`?region_code=32.75&fiscal_year=2026&budget_cycle=MURNI`).                              |
+| `POST` | `/api/v1/budgets`               | Admin (Scoped)   | Menambah atau memperbarui (_upsert_) pos pagu & realisasi makro sektor untuk yurisdiksi `region_code` milik Admin dan mengirim log ke `audit-service`.                |
+| `PUT`  | `/api/v1/budgets/:id`           | Admin (Scoped)   | Mengoreksi nominal pagu/realisasi pada pos anggaran tertentu dan mengirim log mutasi ke `audit-service` via HTTP internal.                                            |
+| `POST` | `/internal/v1/budgets/refresh`  | Internal / Admin | Menjalankan `REFRESH MATERIALIZED VIEW CONCURRENTLY mv_macro_budget_summary` dan memperbarui _cache_ Redis untuk dashboard makro.                                     |
 
 ---
 
 ### Domain 5: `receipts` — `receipt-service`
 
-- **Tipe Layanan:** HTTP REST Service (_Synchronous_ — Golang/Gin)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
 - **Tabel Database:** `receipts`, `receipt_items`, `clarifications`.
 - **Deskripsi:**
-  - **Apa itu:** Layanan inti **Nota Kas (_Digital Public Receipt_)** dan mesin evaluasi **Zone-Adjusted Price Reality Check**.
-  - **Untuk apa:** Mengelola pencatatan transaksi belanja hingga rincian _line-items_, memvalidasi data dari tahap _staging_ ke publik, serta mendeteksi item dengan deviasi harga $> 25\%$ terhadap standar harga zona wilayahnya.
-  - **Bagaimana cara kerjanya:** Saat item disimpan/diperbarui, layanan menghitung median harga nasional item sepadan (berdasarkan `kbki_code` dan kemiripan vektor `specs_embedding` via `pgvector`), mengalikannya dengan `ikk_index` wilayah, lalu melabeli item berdeviasi tinggi sebagai `HIGH_DEVIATION`.
+- **Apa itu:** Layanan inti **Nota Kas (_Digital Public Receipt_)** dan mesin evaluasi **Zone-Adjusted Price Reality Check**.
+- **Untuk apa:** Mengelola pencatatan transaksi belanja hingga rincian _line-items_, memvalidasi data dari tahap _staging_ ke publik, serta mendeteksi item dengan deviasi harga $> 25\%$ terhadap standar harga zona wilayahnya.
+- **Bagaimana cara kerjanya:** Saat item disimpan/diperbarui, layanan menghitung median harga nasional item sepadan (berdasarkan `kbki_code` dan kemiripan vektor `specs_embedding` via `pgvector`), mengalikannya dengan `ikk_index` wilayah, lalu melabeli item berdeviasi tinggi sebagai `HIGH_DEVIATION`. Seluruh mutasi data dikirim ke `audit-service` via HTTP internal.
 
 #### Daftar HTTP Endpoint (`receipt-service`)
 
-| Method   | Endpoint Path                    | Hak Akses      | Deskripsi & Cara Kerja                                                                                                                            |
-| :------- | :------------------------------- | :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET`    | `/api/v1/receipts`               | Public         | Mencari dan menampilkan daftar Nota Kas publik (`status=PUBLISHED`) dengan filter `region_code`, `fiscal_year`, `flag_status`, `vendor`, dan `q`. |
-| `GET`    | `/api/v1/receipts/:id`           | Public         | Mengambil struk lengkap satu Nota Kas beserta rincian `receipt_items`, indikator kewajaran harga, dan klarifikasi resmi yang disematkan.          |
-| `GET`    | `/api/v1/receipts/anomalies`     | Public / Admin | Mengambil daftar item belanja berstatus `HIGH_DEVIATION` yang diurutkan dari persentase deviasi tertinggi.                                        |
-| `GET`    | `/api/v1/admin/receipts`         | Admin (Scoped) | Mengambil daftar Nota Kas milik wilayah Admin termasuk yang masih berstatus `STAGING` (menunggu review) dan `ARCHIVED`.                           |
-| `POST`   | `/api/v1/admin/receipts`         | Admin (Scoped) | Input manual Nota Kas baru beserta daftar item belanjanya; otomatis menjalankan kalkulasi _Price Reality Check_.                                  |
-| `PUT`    | `/api/v1/admin/receipts/:id`     | Admin (Scoped) | Mengubah data header atau rincian item Nota Kas pada wilayah Admin (mencatat perubahan ke `audit-service`).                                       |
-| `POST`   | `/api/v1/admin/receipts/publish` | Admin (Scoped) | Menyetujui dan mempublikasikan satu atau beberapa Nota Kas dari status `STAGING` menjadi `PUBLISHED`.                                             |
-| `DELETE` | `/api/v1/admin/receipts/:id`     | Admin (Scoped) | Melakukan _soft-delete_ (mengubah status menjadi `ARCHIVED`, bukan hapus permanen) dan mencatat ke log audit.                                     |
+| Method   | Endpoint Path                    | Hak Akses      | Deskripsi & Cara Kerja                                                                                                                               |
+| -------- | -------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `/api/v1/receipts`               | Public         | Mencari dan menampilkan daftar Nota Kas publik (`status=PUBLISHED`) dengan filter `region_code`, `fiscal_year`, `flag_status`, `vendor`, dan `q`.    |
+| `GET`    | `/api/v1/receipts/:id`           | Public         | Mengambil struk lengkap satu Nota Kas beserta rincian `receipt_items`, indikator kewajaran harga, dan klarifikasi resmi yang disematkan.             |
+| `GET`    | `/api/v1/receipts/anomalies`     | Public / Admin | Mengambil daftar item belanja berstatus `HIGH_DEVIATION` yang diurutkan dari persentase deviasi tertinggi.                                           |
+| `GET`    | `/api/v1/admin/receipts`         | Admin (Scoped) | Mengambil daftar Nota Kas milik wilayah Admin termasuk yang masih berstatus `STAGING` (menunggu review) dan `ARCHIVED`.                              |
+| `POST`   | `/api/v1/admin/receipts`         | Admin (Scoped) | Input manual Nota Kas baru beserta daftar item belanjanya; otomatis menjalankan kalkulasi _Price Reality Check_ dan mengirim log ke `audit-service`. |
+| `PUT`    | `/api/v1/admin/receipts/:id`     | Admin (Scoped) | Mengubah data header atau rincian item Nota Kas pada wilayah Admin, menghitung ulang kewajaran harga, dan mengirim log ke `audit-service`.           |
+| `POST`   | `/api/v1/admin/receipts/publish` | Admin (Scoped) | Menyetujui dan mempublikasikan satu atau beberapa Nota Kas dari status `STAGING` menjadi `PUBLISHED` serta mengirim log ke `audit-service`.          |
+| `DELETE` | `/api/v1/admin/receipts/:id`     | Admin (Scoped) | Melakukan _soft-delete_ (mengubah status menjadi `ARCHIVED`, bukan hapus permanen) dan mencatat ke `audit-service` via HTTP internal.                |
 
 ---
 
-### Domain 6: `ingestion` — `ingestion-service` & Non-HTTP Workers
+### Domain 6: `ingestion` — `ingestion-service`
 
-Domain ini menggabungkan **1 HTTP Service** untuk interaksi unggah Admin dan **3 Non-HTTP Workers** yang berjalan secara asinkron di latar belakang.
-
-#### 6A. `ingestion-service` (HTTP REST Service — Golang/Gin)
-
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
-- **Tabel Database:** `ingestion_jobs` (+ Google Cloud Storage & Cloud Pub/Sub).
-- **Deskripsi:** Gerbang unggah berkas laporan anggaran (CSV, XLSX, PDF) dan pemantau status antrean pemrosesan dokumen bagi Admin daerah agar proses berat tidak memblokir API utama.
+- **Tabel Database:** `ingestion_jobs` (+ penyimpanan berkas lokal/object storage & akses ke `receipts` / `budgets`).
+- **Deskripsi:**
+- **Apa itu:** Layanan gerbang unggah berkas laporan anggaran (CSV, XLSX, PDF), ekstraksi data dokumen secara langsung melalui HTTP, pemantau status _job_, serta sinkronisasi data eksternal.
+- **Untuk apa:** Memungkinkan Admin daerah mengunggah berkas laporan dan mengekstraknya menjadi data _staging_ tanpa antrean broker pesan eksternal, sekaligus mendukung rekonsiliasi data pagu/realisasi dari sumber API eksternal (SIKD/DJPK Kemenkeu & LKPP).
+- **Bagaimana cara kerjanya:** Saat berkas diunggah ke _endpoint_ HTTP, layanan menyimpan berkas ke penyimpanan lokal/S3-compatible, membuat record `ingestion_jobs`, mengekstrak isi berkas (CSV/XLSX/PDF + OCR & embedding `specs_embedding`), menyimpan hasil ke `receipts` berstatus `STAGING`, dan memperbarui status _job_ (`QUEUED`, `PROCESSING`, `WAITING_REVIEW`, `COMPLETED`, `FAILED`). Sinkronisasi eksternal dipicu melalui _endpoint_ HTTP internal (`POST /internal/v1/ingestion/sync-external`) dengan kunci _upsert_ `(region_code, fiscal_year, sp2d_number)` agar tidak menduplikasi data manual daerah.
 
-| Method | Endpoint Path                      | Hak Akses      | Deskripsi & Cara Kerja                                                                                                                                             |
-| :----- | :--------------------------------- | :------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST` | `/api/v1/admin/ingestion/upload`   | Admin (Scoped) | Menerima berkas CSV/XLSX/PDF, menyimpannya ke _bucket_ privat `PANARA-raw-staging`, membuat record `ingestion_jobs`, dan memicu Pub/Sub `ingestion.file.uploaded`. |
-| `GET`  | `/api/v1/admin/ingestion/jobs`     | Admin (Scoped) | Menampilkan daftar riwayat unggahan berkas dan status pemrosesannya pada wilayah Admin.                                                                            |
-| `GET`  | `/api/v1/admin/ingestion/jobs/:id` | Admin (Scoped) | Mengecek progres detail pekerjaan ekstraksi (`QUEUED`, `PROCESSING`, `WAITING_REVIEW`, `COMPLETED`, `FAILED`) beserta pesan galat jika ada.                        |
+#### Daftar HTTP Endpoint (`ingestion-service`)
 
-#### 6B. Non-HTTP Workers pada Domain `ingestion`
-
-| Nama Worker                  | Tipe & Runtime               | Pemicu (_Trigger_)                                              | Deskripsi & Cara Kerja                                                                                                                                                                                                                                    |
-| :--------------------------- | :--------------------------- | :-------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `document-extraction-worker` | **Non-HTTP Worker** (Python) | Pub/Sub Topic: `ingestion.file.uploaded`                        | Mengunduh berkas dari GCS privat, mengekstrak CSV/XLSX (`openpyxl`) dan PDF (`pdfplumber` + OCR), menghasilkan vektor `specs_embedding`, lalu menyimpan hasil ke tabel `receipts` berstatus `STAGING` dan mengubah status _job_ menjadi `WAITING_REVIEW`. |
-| `external-api-sync-worker`   | **Non-HTTP Worker** (Golang) | Cloud Scheduler (Cron harian pukul 01.00 WIB)                   | Menarik data pagu dan realisasi dari API terbuka SIKD/DJPK Kemenkeu & LKPP, lalu melakukan _upsert_ rekonsiliasi berdasarkan kunci `(region_code, fiscal_year, sp2d_number)` agar tidak menduplikasi data manual daerah.                                  |
-| `aggregation-refresh-worker` | **Non-HTTP Worker** (Golang) | Pub/Sub (`receipt.published`, `budget.updated`) & Cron 15 menit | Menjalankan `REFRESH MATERIALIZED VIEW CONCURRENTLY mv_macro_budget_summary` tanpa mengunci pembacaan publik dan memperbarui _cache_ Redis untuk dashboard makro.                                                                                         |
+| Method | Endpoint Path                          | Hak Akses        | Deskripsi & Cara Kerja                                                                                                                                                                                            |
+| ------ | -------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST` | `/api/v1/admin/ingestion/upload`       | Admin (Scoped)   | Menerima berkas CSV/XLSX/PDF, menyimpannya ke penyimpanan berkas, membuat record `ingestion_jobs`, mengekstrak item ke status `STAGING`, dan memperbarui progres _job_.                                           |
+| `GET`  | `/api/v1/admin/ingestion/jobs`         | Admin (Scoped)   | Menampilkan daftar riwayat unggahan berkas dan status pemrosesannya pada wilayah Admin.                                                                                                                           |
+| `GET`  | `/api/v1/admin/ingestion/jobs/:id`     | Admin (Scoped)   | Mengecek progres detail pekerjaan ekstraksi (`QUEUED`, `PROCESSING`, `WAITING_REVIEW`, `COMPLETED`, `FAILED`) beserta pesan galat jika ada.                                                                       |
+| `POST` | `/internal/v1/ingestion/sync-external` | Internal / Admin | Menarik data pagu dan realisasi dari API terbuka SIKD/DJPK Kemenkeu & LKPP, lalu melakukan _upsert_ rekonsiliasi berdasarkan kunci `(region_code, fiscal_year, sp2d_number)` dan mengirim log ke `audit-service`. |
 
 ---
 
 ### Domain 7: `news` — `news-service`
 
-- **Tipe Layanan:** HTTP REST Service (_Synchronous_ — Golang/Gin)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
 - **Tabel Database:** `news`, `news_receipts`.
 - **Deskripsi:**
-  - **Apa itu:** Layanan manajemen konten (_CMS_) dan distribusi **Berita Anggaran (_Civic News_)**.
-  - **Untuk apa:** Memungkinkan Admin Pusat dan Daerah memublikasikan kabar realisasi anggaran atau progres proyek fisik yang tertaut langsung ke rincian **Nota Kas** terkait.
-  - **Bagaimana cara kerjanya:** Menyediakan API publik berfilter untuk pembacaan berita dan API terproteksi yurisdiksi bagi Admin untuk menulis, menyunting, dan menautkan ID Nota Kas ke dalam artikel.
+- **Apa itu:** Layanan manajemen konten (_CMS_) dan distribusi **Berita Anggaran (_Civic News_)**.
+- **Untuk apa:** Memungkinkan Admin Pusat dan Daerah memublikasikan kabar realisasi anggaran atau progres proyek fisik yang tertaut langsung ke rincian **Nota Kas** terkait.
+- **Bagaimana cara kerjanya:** Menyediakan API publik berfilter untuk pembacaan berita dan API terproteksi yurisdiksi bagi Admin untuk menulis, menyunting, serta menautkan `receipt_id` ke dalam artikel sambil mengirimkan catatan mutasi ke `audit-service` via HTTP internal.
 
 #### Daftar HTTP Endpoint (`news-service`)
 
-| Method | Endpoint Path            | Hak Akses      | Deskripsi & Cara Kerja                                                                                              |
-| :----- | :----------------------- | :------------- | :------------------------------------------------------------------------------------------------------------------ |
-| `GET`  | `/api/v1/news`           | Public         | Mengambil feed berita anggaran berstatus `PUBLISHED` dengan filter `region_code`, `fiscal_year`, dan pencarian `q`. |
-| `GET`  | `/api/v1/news/:slug`     | Public         | Mengambil isi lengkap satu berita anggaran beserta daftar ringkas Nota Kas yang tertaut (`news_receipts`).          |
-| `GET`  | `/api/v1/admin/news`     | Admin (Scoped) | Mengambil seluruh daftar berita (termasuk `DRAFT` dan `ARCHIVED`) yang diterbitkan oleh wilayah Admin.              |
-| `POST` | `/api/v1/admin/news`     | Admin (Scoped) | Membuat artikel berita anggaran baru dan menautkannya ke satu atau lebih `receipt_id`.                              |
-| `PUT`  | `/api/v1/admin/news/:id` | Admin (Scoped) | Memperbarui isi berita, status publikasi (`DRAFT`/`PUBLISHED`/`ARCHIVED`), atau daftar tautan Nota Kas.             |
+| Method | Endpoint Path            | Hak Akses      | Deskripsi & Cara Kerja                                                                                                                         |
+| ------ | ------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/api/v1/news`           | Public         | Mengambil feed berita anggaran berstatus `PUBLISHED` dengan filter `region_code`, `fiscal_year`, dan pencarian `q`.                            |
+| `GET`  | `/api/v1/news/:slug`     | Public         | Mengambil isi lengkap satu berita anggaran beserta daftar ringkas Nota Kas yang tertaut (`news_receipts`).                                     |
+| `GET`  | `/api/v1/admin/news`     | Admin (Scoped) | Mengambil seluruh daftar berita (termasuk `DRAFT` dan `ARCHIVED`) yang diterbitkan oleh wilayah Admin.                                         |
+| `POST` | `/api/v1/admin/news`     | Admin (Scoped) | Membuat artikel berita anggaran baru, menautkannya ke satu atau lebih `receipt_id`, dan mengirim log ke `audit-service`.                       |
+| `PUT`  | `/api/v1/admin/news/:id` | Admin (Scoped) | Memperbarui isi berita, status publikasi (`DRAFT`/`PUBLISHED`/`ARCHIVED`), atau daftar tautan Nota Kas, serta mengirim log ke `audit-service`. |
 
 ---
 
-### Domain 8: `feedbacks` — `feedback-service` & Non-HTTP Worker
+### Domain 8: `feedbacks` — `feedback-service`
 
-Domain ini menangani komunikasi dua arah antara pengawasan masyarakat dan klarifikasi resmi instansi pemerintah.
-
-#### 8A. `feedback-service` (HTTP REST Service — Golang/Gin)
-
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
-- **Tabel Database:** `feedbacks`, `feedback_votes`, `clarifications` (+ GCS & Pub/Sub).
-- **Deskripsi:** Mengelola kiriman komentar/laporan warga, penghitungan dukungan suara unik (_upvote_), moderasi komentar, serta penerbitan klarifikasi resmi pemerintah daerah/pusat.
+- **Tabel Database:** `feedbacks`, `feedback_votes`, `clarifications` (+ penyimpanan berkas bukti klarifikasi).
+- **Deskripsi:**
+- **Apa itu:** Layanan komunikasi dua arah antara pengawasan masyarakat dan klarifikasi resmi instansi pemerintah.
+- **Untuk apa:** Mengelola kiriman komentar/laporan warga, penghitungan dukungan suara unik (_upvote_), moderasi komentar, serta penerbitan klarifikasi resmi pemerintah daerah/pusat lengkap dengan penyamaran data pribadi (_PII redaction_).
+- **Bagaimana cara kerjanya:** Menyediakan _endpoint_ publik dan terautentikasi untuk masukan serta _upvote_ (`feedback_votes`). Saat Admin mengunggah dokumen bukti klarifikasi melalui _endpoint_ HTTP, layanan menjalankan deteksi & penyamaran PII (NIK, nomor rekening pribadi, alamat rumah, tanda tangan basah sesuai UU PDP) secara langsung pada proses HTTP sebelum menyimpan berkas publik dan menandai `is_pii_redacted = TRUE`, lalu mengirim log mutasi ke `audit-service`.
 
-| Method  | Endpoint Path                                       | Hak Akses        | Deskripsi & Cara Kerja                                                                                                                         |
-| :------ | :-------------------------------------------------- | :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`   | `/api/v1/receipts/:receipt_id/feedbacks`            | Public           | Mengambil daftar masukan warga pada Nota Kas tertentu (urut berdasarkan `upvote_count` tertinggi atau terbaru).                                |
-| `GET`   | `/api/v1/news/:news_id/feedbacks`                   | Public           | Mengambil daftar komentar warga pada suatu artikel Berita Anggaran.                                                                            |
-| `POST`  | `/api/v1/feedbacks`                                 | User (+ CAPTCHA) | Mengirim masukan baru (`APRESIASI`, `PERTANYAAN`, atau `LAPORKAN_KEJANGGALAN`) pada `receipt_id` atau `news_id`.                               |
-| `POST`  | `/api/v1/feedbacks/:id/upvote`                      | User             | Menambah atau membatalkan dukungan suara unik (`feedback_votes`); jumlah suara di-update otomatis oleh _trigger_ DB.                           |
-| `PATCH` | `/api/v1/admin/feedbacks/:id/moderation`            | Admin (Scoped)   | Menyembunyikan komentar yang melanggar aturan (`HIDDEN_MODERATION`) dan mencatatnya ke log audit.                                              |
-| `POST`  | `/api/v1/admin/receipts/:receipt_id/clarifications` | Admin (Scoped)   | Menerbitkan **Klarifikasi Resmi Pemerintah** (tersemat di atas diskusi) dan mengunggah PDF bukti pendukung ke antrean penyamaran data pribadi. |
-| `PUT`   | `/api/v1/admin/clarifications/:id`                  | Admin (Scoped)   | Memperbarui pernyataan atau dokumen bukti klarifikasi resmi milik wilayah Admin.                                                               |
+#### Daftar HTTP Endpoint (`feedback-service`)
 
-#### 8B. Non-HTTP Worker pada Domain `feedbacks`
-
-| Nama Worker            | Tipe & Runtime               | Pemicu (_Trigger_)                                 | Deskripsi & Cara Kerja                                                                                                                                                                                                                                                                      |
-| :--------------------- | :--------------------------- | :------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pii-redaction-worker` | **Non-HTTP Worker** (Python) | Pub/Sub Topic: `clarification.attachment.uploaded` | Mengunduh dokumen bukti klarifikasi dari _bucket_ privat, mendeteksi dan menyamarkan data pribadi (NIK, nomor rekening pribadi, alamat rumah, tanda tangan basah) sesuai **UU PDP**, memindahkannya ke _bucket_ publik `PANARA-public-evidence`, lalu memperbarui `is_pii_redacted = TRUE`. |
+| Method  | Endpoint Path                                       | Hak Akses        | Deskripsi & Cara Kerja                                                                                                                                                                                                        |
+| ------- | --------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`   | `/api/v1/receipts/:receipt_id/feedbacks`            | Public           | Mengambil daftar masukan warga pada Nota Kas tertentu (urut berdasarkan `upvote_count` tertinggi atau terbaru).                                                                                                               |
+| `GET`   | `/api/v1/news/:news_id/feedbacks`                   | Public           | Mengambil daftar komentar warga pada suatu artikel Berita Anggaran.                                                                                                                                                           |
+| `POST`  | `/api/v1/feedbacks`                                 | User (+ CAPTCHA) | Mengirim masukan baru (`APRESIASI`, `PERTANYAAN`, atau `LAPORKAN_KEJANGGALAN`) pada `receipt_id` atau `news_id`.                                                                                                              |
+| `POST`  | `/api/v1/feedbacks/:id/upvote`                      | User             | Menambah atau membatalkan dukungan suara unik (`feedback_votes`); jumlah suara di-update otomatis oleh _trigger_ DB.                                                                                                          |
+| `PATCH` | `/api/v1/admin/feedbacks/:id/moderation`            | Admin (Scoped)   | Menyembunyikan komentar yang melanggar aturan (`HIDDEN_MODERATION`) dan mencatatnya ke `audit-service` via HTTP internal.                                                                                                     |
+| `POST`  | `/api/v1/admin/receipts/:receipt_id/clarifications` | Admin (Scoped)   | Menerbitkan **Klarifikasi Resmi Pemerintah** (tersemat di atas diskusi), menjalankan penyamaran PII pada PDF bukti pendukung secara langsung di HTTP, menandai `is_pii_redacted = TRUE`, dan mengirim log ke `audit-service`. |
+| `PUT`   | `/api/v1/admin/clarifications/:id`                  | Admin (Scoped)   | Memperbarui pernyataan atau dokumen bukti klarifikasi resmi (termasuk penyamaran PII jika ada lampiran baru) milik wilayah Admin dan mengirim log ke `audit-service`.                                                         |
 
 ---
 
-### Domain 9: `audit` — `audit-service` (Hybrid HTTP + Pub/Sub)
+### Domain 9: `audit` — `audit-service`
 
-- **Tipe Layanan:** Hybrid — HTTP REST Service (_Read-Only_) + Pub/Sub Event Consumer (_Asynchronous_ — Golang/Gin)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous_ — Public Read + Internal Write)
 - **Fase Rilis:** Fase 1 (MVP)
 - **Tabel Database:** `audit_logs` (_Append-Only / Immutable_).
 - **Deskripsi:**
-  - **Apa itu:** Layanan pencatat rekam jejak audit permanen untuk seluruh perubahan data yang dilakukan oleh akun Admin pemerintah.
-  - **Untuk apa:** Menjamin transparansi dan akuntabilitas bahwa tidak ada perubahan atau pengarsipan Nota Kas yang terjadi tanpa rekam jejak.
-  - **Bagaimana cara kerjanya:** Sisi _worker_ mendengarkan event mutasi dari layanan lain dan menyimpannya secara _append-only_ ke `audit_logs`. Sisi HTTP menyediakan akses baca riwayat perubahan tersebut.
+- **Apa itu:** Layanan pencatat rekam jejak audit permanen untuk seluruh perubahan data yang dilakukan oleh akun Admin pemerintah.
+- **Untuk apa:** Menjamin transparansi dan akuntabilitas bahwa tidak ada perubahan, publikasi, klarifikasi, rekonsiliasi, atau pengarsipan data yang terjadi tanpa rekam jejak.
+- **Bagaimana cara kerjanya:** Menerima catatan mutasi secara sinkron melalui _endpoint_ HTTP internal (`POST /internal/v1/audit-logs`) dari layanan lain dan menyimpannya secara _append-only_ ke `audit_logs`. _Endpoint_ pembacaan menyediakan riwayat perubahan terfilter yurisdiksi untuk Admin serta jejak kronologis entitas/Nota Kas untuk publik.
 
 #### Daftar HTTP Endpoint (`audit-service`)
 
-| Method | Endpoint Path                            | Hak Akses      | Deskripsi & Cara Kerja                                                                                                       |
-| :----- | :--------------------------------------- | :------------- | :--------------------------------------------------------------------------------------------------------------------------- |
-| `GET`  | `/api/v1/admin/audit-logs`               | Admin (Scoped) | Mengambil daftar riwayat perubahan data (`CREATE`, `UPDATE`, `PUBLISH`, `ARCHIVE`, `CLARIFY`, `RECONCILE`) di wilayah Admin. |
-| `GET`  | `/api/v1/audit-logs/entities/:entity_id` | Public / Admin | Mengambil jejak kronologis perubahan suatu Nota Kas secara transparan untuk publik.                                          |
-
-- **Non-HTTP Consumer:** Mendengarkan topik Pub/Sub `audit.mutation.recorded` dari `receipt-service`, `budget-service`, `news-service`, dan `feedback-service` untuk menulis ke tabel `audit_logs`.
+| Method | Endpoint Path                            | Hak Akses      | Deskripsi & Cara Kerja                                                                                                                                            |
+| ------ | ---------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST` | `/internal/v1/audit-logs`                | Internal HTTP  | Menerima catatan mutasi (`CREATE`, `UPDATE`, `PUBLISH`, `ARCHIVE`, `CLARIFY`, `RECONCILE`) dari layanan lain dan menulisnya secara _append-only_ ke `audit_logs`. |
+| `GET`  | `/api/v1/admin/audit-logs`               | Admin (Scoped) | Mengambil daftar riwayat perubahan data (`CREATE`, `UPDATE`, `PUBLISH`, `ARCHIVE`, `CLARIFY`, `RECONCILE`) di wilayah Admin.                                      |
+| `GET`  | `/api/v1/audit-logs/entities/:entity_id` | Public / Admin | Mengambil jejak kronologis perubahan suatu entitas atau Nota Kas secara transparan untuk publik.                                                                  |
 
 ---
 
 ### Domain 10: `ai` — `ai-auditor-service` (Fase 2 / V2)
 
-- **Tipe Layanan:** HTTP REST & Server-Sent Events (SSE) Streaming Service (_Synchronous_ — Golang/Python)
+- **Tipe Layanan:** HTTP REST & Server-Sent Events (SSE) Streaming Service (_Synchronous_)
 - **Fase Rilis:** Fase 2 (V2)
 - **Akses Database:** Menggunakan kredensial khusus **`PANARA_ai_ro`** (_Strict READ-ONLY_, tanpa akses ke tabel `users`, `admins`, `refresh_tokens`, dan `audit_logs`).
 - **Deskripsi:**
-  - **Apa itu:** Layanan asisten **AI Forensic Auditor** berbasis _Pure Tool-Calling_ dan _RAG_.
-  - **Untuk apa:** Membantu warga merangkum anomali anggaran, membandingkan belanja antar-daerah dengan bahasa alami, menerjemahkan jargon birokrasi, dan menyusun draf surat pengawasan resmi (**PPID / SP4N-LAPOR!**).
-  - **Bagaimana cara kerjanya:** Melakukan sanitasi _anti-prompt injection_, membatasi kuota harian per pengguna di Redis, memanggil LLM eksternal dengan definisi _tools_ yang mengeksekusi kueri terparameterisasi via role `PANARA_ai_ro` (batas waktu maksimal 5 detik per kueri), dan mengalirkan jawaban secara bertahap (_SSE streaming_).
+- **Apa itu:** Layanan asisten **AI Forensic Auditor** berbasis _Pure Tool-Calling_ dan _RAG_.
+- **Untuk apa:** Membantu warga merangkum anomali anggaran, membandingkan belanja antar-daerah dengan bahasa alami, menerjemahkan jargon birokrasi, dan menyusun draf surat pengawasan resmi (**PPID / SP4N-LAPOR!**).
+- **Bagaimana cara kerjanya:** Melakukan sanitasi _anti-prompt injection_, membatasi kuota harian per pengguna di Redis, memanggil LLM eksternal dengan definisi _tools_ yang mengeksekusi kueri terparameterisasi via role `PANARA_ai_ro` (batas waktu maksimal 5 detik per kueri), dan mengalirkan jawaban secara bertahap (_SSE streaming_).
 
 #### Daftar HTTP Endpoint (`ai-auditor-service`)
 
 | Method | Endpoint Path                  | Hak Akses          | Deskripsi & Cara Kerja                                                                                                                                                         |
-| :----- | :----------------------------- | :----------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ------ | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `POST` | `/api/v1/ai/chat`              | User (Daily Quota) | Mengirim pertanyaan bahasa alami seputar anggaran atau meminta penjelasan jargon birokrasi; mengembalikan respons secara _streaming_ (`text/event-stream`).                    |
 | `GET`  | `/api/v1/ai/anomalies/summary` | User               | Mengambil ringkasan proaktif temuan deviasi harga tertinggi, indikasi pecah paket pengadaan, dan serapan rendah pada wilayah terpilih (`?region_code=32.75&fiscal_year=2026`). |
 | `POST` | `/api/v1/ai/draft-report`      | User               | Menyusun draf surat permohonan informasi publik (**PPID**) atau laporan pengaduan (**SP4N-LAPOR!**) berdasarkan fakta `receipt_id` yang belum diklarifikasi.                   |
 
-> **Catatan Fitur _"Uangmu Jadi Apa?" (Personal Tax Impact Simulator - V2)_:**  
+> **Catatan Fitur \*"Uangmu Jadi Apa?" (Personal Tax Impact Simulator - V2)\_:**
 > Kalkulator estimasi pajak pribadi (PPh 21 & PPN) dijalankan **100% di sisi browser (Client-Side)** demi menjaga privasi penghasilan warga sesuai UU PDP. Frontend cukup memanggil `GET /api/v1/receipts?region_code=...` pada `receipt-service` untuk memetakan nominal pajak hasil perhitungan lokal ke item Nota Kas nyata.
+
+```
+
+```
