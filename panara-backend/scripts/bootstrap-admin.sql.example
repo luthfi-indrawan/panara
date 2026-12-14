@@ -1,0 +1,19 @@
+-- Run only after inserting the official region master data.
+-- Generate password_hash with: go run ./cmd/hash-password
+INSERT INTO admins (
+    region_code,
+    email,
+    password_hash,
+    full_name,
+    nip,
+    department_name,
+    is_active
+) VALUES (
+    '00', -- replace with the target region_code
+    'admin@example.go.id', -- replace
+    '<ARGON2ID_HASH_FROM_HASH_PASSWORD_COMMAND>', -- replace
+    'Initial PANARA Administrator', -- replace
+    NULL,
+    'Administrator', -- replace
+    TRUE
+);

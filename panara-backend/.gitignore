@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+keys/
+*.pem
+*.key
+*.exe
+*.test
+coverage.out
+tmp/
+bin/
+.DS_Store

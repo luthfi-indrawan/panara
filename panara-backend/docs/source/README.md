@@ -1,0 +1,1 @@
+Dokumen sumber PANARA yang digunakan sebagai single source of truth untuk implementasi backend ini. Jangan mengubah isi sumber saat melakukan penyesuaian implementasi; revisi requirement sebaiknya dibuat pada dokumen sumber terlebih dahulu.
