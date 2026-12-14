@@ -18,7 +18,7 @@ Anggaran Pendapatan dan Belanja Negara (APBN) maupun Anggaran Pendapatan dan Bel
 
 ### 1.3 Metrik Keberhasilan (Success Metrics / KPI)
 
-- **Akurasi & Kesegaran Data:** $> 95\%$ data transaksi hasil unggahan dokumen tervalidasi tanpa duplikasi antara sumber API pusat dan input manual daerah.
+- **Akurasi & Kesegaran Data:** $> 95\%$ data transaksi hasil unggahan dokumen tervalidasi, dan input manual.
 - **Tingkat Responsivitas Pemerintah:** Rata-rata waktu respons (_Mean Time to Clarify_) Admin wilayah terhadap item berstatus deviasi harga tinggi atau laporan warga terverifikasi di bawah 7 hari kerja.
 - **Performa Sistem:** Waktu muat halaman dashboard makro dan pencarian Nota Kas berada di bawah 250 ms (_p95 latency_).
 
@@ -31,7 +31,7 @@ Sistem membagi pengguna menjadi dua aktor utama dengan isolasi akses berbasis ko
 ### 2.1 User — Masyarakat Umum & Wajib Pajak (_Public Citizen_)
 
 - **Akses Global (Read-Only Data Publik):** Dapat melihat seluruh informasi anggaran, berita (_news_), dan rincian **Nota Kas** dari tingkat Pemerintah Pusat, seluruh Provinsi, hingga seluruh Kota/Kabupaten tanpa batas wilayah.
-- **Partisipasi Aktif (Authenticated Citizen):** Warga yang terautentikasi dapat memberikan **Feedback / Komentar / Pertanyaan / Tanda Pengawasan** pada item Nota Kas maupun berita anggaran, melakukan _upvote_, menggunakan simulator pajak pribadi, dan berinteraksi dengan _AI Forensic Auditor_.
+- **Partisipasi Aktif (Authenticated Citizen):** Warga yang terautentikasi dapat memberikan **Feedback / Komentar / Pertanyaan / Tanda Pengawasan** pada item Nota Kas maupun berita anggaran, melakukan _upvote_, menggunakan simulator pajak pribadi.
 
 ### 2.2 Admin — Perwakilan Pemerintah (_Multi-Tier Government Admin_)
 
@@ -77,9 +77,9 @@ Untuk mencegah _scope creep_ dan memastikan stabilitas fondasi data, pengembanga
 4. **Admin Oversight Dashboard:**
    - Ringkasan serapan anggaran wilayah, antrean item dengan deviasi harga tinggi, antrean _feedback_ warga, dan log audit perubahan data.
 
-### 3.2 Fase 2: Pengembangan Lanjutan (V2)
+### Lainnya
 
-1. **AI Forensic Auditor Assistant:**
+1. **AI Forensic Auditor:**
    - Pemindai anomali proaktif (_mark-up_, indikasi pecah paket pengadaan, serapan rendah), kueri anggaran berbasis bahasa alami (_Natural Language Query_), penerjemah jargon birokrasi, dan generator draf surat permohonan informasi publik (PPID / SP4N-LAPOR!).
 2. **"Uangmu Jadi Apa?" (_Personal Tax Impact Simulator_):**
    - Kalkulator estimasi kontribusi pajak pribadi warga (PPh 21 & PPN) yang berjalan 100% di sisi klien (_client-side_, tanpa menyimpan data penghasilan pengguna ke server) dan memetakannya secara proporsional ke item-item Nota Kas nyata di wilayah pilihan pengguna.
@@ -90,16 +90,22 @@ Untuk mencegah _scope creep_ dan memastikan stabilitas fondasi data, pengembanga
 
 Sistem bekerja dalam empat lapisan terintegrasi yang dipisahkan antara jalur pemrosesan latar belakang (_asynchronous worker_) dan jalur baca publik berkecepatan tinggi.
 
-### 4.1 Tahap 1: Hybrid Multi-Source Ingestion (Asynchronous Pipeline)
+Mengingat keterbatasan API terbuka pemerintah yang umumnya hanya menyediakan agregat anggaran makro tanpa rincian transaksi per item, proses masuknya data ke **PANARA** dirancang melalui kombinasi **input terkurasi oleh Admin wilayah** dan **sinkronisasi terjadwal di luar jam sibuk** yang dijalankan secara asinkron oleh _background worker_:
 
-Seluruh proses penarikan API eksternal dan penguraian dokumen dijalankan secara **asinkron** melalui _message broker_ (**Google Cloud Pub/Sub**) agar tidak memblokir layanan API utama:
+1. **Input Satuan, Ekspor/Unggah CSV, & Arsip Staging (`MANUAL_ENTRY` & `FILE_UPLOAD`):**
+   - **Input Satuan & Unggah Berkas:** Admin wilayah (Pusat, Provinsi, maupun Kab/Kota) dapat mencatat rincian Nota Kas secara satuan melalui formulir dashboard maupun mengunggah berkas ekspor berformat **CSV, XLSX, atau PDF** (seperti laporan realisasi SP2D/LPJ dari SIPD atau SAKTI). Sistem juga menyediakan fitur **ekspor ke CSV** sebagai templat pengisian massal maupun arsip audit luring (_offline_) instansi.
+   - **Penyimpanan Berkas Mentah (Supabase Storage):** Setiap berkas yang diunggah otomatis diarsipkan terlebih dahulu ke _bucket_ privat **Supabase Storage (`PANARA-raw-staging`)** dengan struktur _path_ `{region_code}/{fiscal_year}/{job_id}_{sanitized_filename}` sebelum diuraikan oleh _parser_ Go (`CSV/XLSX`) maupun layanan ekstraksi dokumen (`pdfplumber` + _OCR fallback_ untuk PDF hasil pindaian).
+   - **Staging & Verification Gate:** Seluruh hasil input maupun ekstraksi berkas masuk ke status `STAGING` (`WAITING_REVIEW`). Admin wilayah wajib meninjau dan menyetujui data pada antarmuka pratinjau sebelum dipublikasikan (`PUBLISHED`) ke portal warga.
 
-1. **External API Sync Worker:**
-   - _Background worker_ menarik dataset resmi dari API terbuka pemerintah (Portal Data SIKD/DJPK Kemenkeu & LKPP Open Data) secara terjadwal.
-   - **Mekanisme Anti-Duplikasi (_Idempotency & Reconciliation_):** Setiap transaksi menggunakan _composite unique key_ (`region_code` + `fiscal_year` + `nomor_sp2d` / `kode_rup`). Jika Admin daerah sebelumnya telah menginput data yang sama secara manual sebagai _provisional record_, sistem otomatis melakukan rekonsiliasi/penggabungan (_merge_) saat data resmi dari API pusat masuk.
-2. **Document Extraction Worker (Python Microservice):**
-   - File CSV/XLSX dipetakan langsung ke skema database; file PDF laporan anggaran diekstrak menggunakan layanan worker Python (`pdfplumber` + _OCR fallback_ untuk dokumen hasil _scan_).
-   - **Staging & Verification Gate:** Hasil ekstraksi PDF disimpan ke tabel _staging_ (`status = PENDING_REVIEW`). Admin wilayah wajib meninjau dan menyetujui hasil ekstraksi sebelum data dipublikasikan ke halaman warga.
+2. **Sinkronisasi Terjadwal via GitHub Actions (`API_SYNC` Cron Scheduler):**
+   - **Penjadwalan Terpusat di Luar Jam Sibuk:** Alih-alih menarik API eksternal secara _real-time_ saat pengguna mengakses aplikasi, penarikan data otomatis dijadwalkan pada jam tertentu (misalnya dini hari pukul `02.00 WIB`) menggunakan _cron workflow_ **GitHub Actions**.
+   - **Pemicu Endpoint Internal:** Pada jadwal yang ditentukan, _runner_ GitHub Actions memanggil _endpoint_ internal backend (`POST /internal/v1/ingestion/sync-external`) menggunakan kredensial layanan (`INTERNAL_SERVICE_TOKEN`).
+   - **Fokus Data Makro:** Proses sinkronisasi ini bertugas memperbarui pagu dan realisasi anggaran makro dari sumber pemerintah yang stabil (**SIKD DJPK Kemenkeu** untuk APBD Provinsi/Kabupaten/Kota serta **BPS WebAPI** untuk indikator APBN).
+
+3. **Mekanisme Anti-Tabrakan & Rekonsiliasi Data (_Non-Collision & Idempotency_):**
+   - **Pemisahan Jalur Pembaruan:** Sinkronisasi terjadwal dari GitHub Actions difokuskan pada tabel anggaran makro (`budgets` dengan kunci unik `region_code` + `fiscal_year` + `budget_cycle` + `sector_code`), sedangkan rincian belanja mikro (`receipts` & `receipt_items`) bersumber dari input satuan dan unggahan CSV/XLSX/PDF Admin wilayah sehingga kedua jalur tidak saling menimpa.
+   - **Idempotensi & Prioritas Verifikasi Admin:** Setiap Nota Kas dikunci menggunakan _composite unique key_ `(region_code, fiscal_year, sp2d_number)`. Apabila proses sinkronisasi menemukan nomor SP2D yang sudah lebih dulu diinput atau diverifikasi (`PUBLISHED`) oleh Admin daerah, sistem hanya melengkapi metadata yang kosong tanpa menimpa rincian item maupun status publikasi yang telah disahkan Admin.
+   - **Job Locking:** Setiap eksekusi `sync-external` memeriksa status antrean aktif pada tabel `ingestion_jobs` agar jadwal GitHub Actions tidak bertabrakan dengan pemrosesan unggahan CSV Admin yang sedang berlangsung.
 
 ### 4.2 Tahap 2: Pemrosesan, Grouping, & Zone-Adjusted Price Reality Check
 

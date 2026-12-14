@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PANARA — Google OAuth Simulator</title>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <style>
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --border: #334155;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-hover: #2563eb;
+        --success: #10b981;
+        --danger: #ef4444;
+      }
+      * {
+        box-sizing: border-box;
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+      }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        margin: 0;
+        padding: 2rem 1rem;
+        display: flex;
+        justify-content: center;
+      }
+      .container {
+        width: 100%;
+        max-width: 780px;
+        display: flex;
+        flex-direction: column;
+        gap: 1.5rem;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 1.5rem;
+      }
+      h1 {
+        margin: 0 0 0.5rem 0;
+        font-size: 1.4rem;
+      }
+      h2 {
+        margin: 0 0 1rem 0;
+        font-size: 1.05rem;
+        color: #e2e8f0;
+      }
+      p.desc {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.9rem;
+        line-height: 1.5;
+      }
+      .form-group {
+        margin-bottom: 1rem;
+      }
+      label {
+        display: block;
+        font-size: 0.85rem;
+        color: var(--muted);
+        margin-bottom: 0.4rem;
+      }
+      input[type="text"] {
+        width: 100%;
+        padding: 0.65rem 0.85rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #0f172a;
+        color: var(--text);
+        font-size: 0.9rem;
+      }
+      button {
+        background: var(--primary);
+        color: white;
+        border: none;
+        padding: 0.65rem 1.1rem;
+        border-radius: 8px;
+        font-weight: 600;
+        font-size: 0.875rem;
+        cursor: pointer;
+        transition: background 0.15s;
+      }
+      button:hover {
+        background: var(--primary-hover);
+      }
+      button.secondary {
+        background: #334155;
+      }
+      button.secondary:hover {
+        background: #475569;
+      }
+      button.success {
+        background: var(--success);
+        color: #052e16;
+      }
+      .row {
+        display: flex;
+        gap: 0.75rem;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      textarea,
+      pre {
+        width: 100%;
+        background: #0b1120;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        color: #38bdf8;
+        padding: 0.85rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.8rem;
+        line-height: 1.45;
+        overflow-x: auto;
+        margin: 0;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 95px;
+      }
+      .badge {
+        display: inline-block;
+        padding: 0.2rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        background: rgba(59, 130, 246, 0.2);
+        color: #60a5fa;
+      }
+      .alert {
+        padding: 0.75rem 1rem;
+        border-radius: 8px;
+        font-size: 0.85rem;
+        background: rgba(245, 158, 11, 0.12);
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        color: #fcd34d;
+        margin-bottom: 1rem;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="card">
+        <div
+          class="row"
+          style="justify-content: space-between; margin-bottom: 0.5rem"
+        >
+          <h1>PANARA — Google OAuth Simulator</h1>
+          <span class="badge">POST /api/v1/auth/user/oauth</span>
+        </div>
+        <p class="desc">
+          Alat bantu lokal untuk mengambil Google <code>id_token</code> asli dan
+          mengujinya langsung ke endpoint login PANARA maupun Hoppscotch.
+        </p>
+      </div>
+
+      <!-- STEP 1: KONFIGURASI -->
+      <div class="card">
+        <h2>1. Konfigurasi Google Client ID & Backend</h2>
+        <div class="alert">
+          <strong>Penting:</strong> Jalankan file ini lewat HTTP server lokal
+          (misal <code>http://localhost:5500</code>) dan pastikan origin
+          tersebut sudah didaftarkan di
+          <em>Authorized JavaScript origins</em> pada Google Cloud Console.
+        </div>
+        <div class="form-group">
+          <label for="clientId"
+            >Google Client ID (harus sama dengan env
+            <code>GOOGLE_CLIENT_ID</code> di backend)</label
+          >
+          <input
+            type="text"
+            id="clientId"
+            placeholder="1234567890-xxxxxxxxxxxxxxxx.apps.googleusercontent.com"
+          />
+        </div>
+        <div class="form-group">
+          <label for="apiUrl">Endpoint Backend PANARA</label>
+          <input
+            type="text"
+            id="apiUrl"
+            value="http://localhost:8080/api/v1/auth/user/oauth"
+          />
+        </div>
+        <div class="row">
+          <button onclick="initGoogleSignIn()">
+            Render Tombol Login Google
+          </button>
+          <div id="googleButtonContainer"></div>
+        </div>
+      </div>
+
+      <!-- STEP 2: HASIL GOOGLE ID_TOKEN -->
+      <div class="card">
+        <h2>2. Google <code>id_token</code> (Untuk Dicopy ke Hoppscotch)</h2>
+        <div class="form-group">
+          <textarea
+            id="idTokenOutput"
+            readonly
+            placeholder="Login dengan akun Google di atas untuk memunculkan id_token di sini..."
+          ></textarea>
+        </div>
+        <div class="row">
+          <button class="secondary" onclick="copyText('idTokenOutput', this)">
+            Copy Raw id_token
+          </button>
+          <button class="secondary" onclick="copyHoppscotchPayload(this)">
+            Copy JSON Body Hoppscotch
+          </button>
+          <button class="success" onclick="testToBackend()">
+            Tembak Langsung ke Backend PANARA
+          </button>
+        </div>
+        <div style="margin-top: 1rem">
+          <label>Decoded JWT Claims (Preview Payload):</label>
+          <pre id="decodedClaims">{}</pre>
+        </div>
+      </div>
+
+      <!-- STEP 3: RESPONS BACKEND PANARA -->
+      <div class="card">
+        <h2>3. Respons Backend PANARA & Access Token</h2>
+        <div class="form-group">
+          <label for="accessTokenOutput"
+            >PANARA JWT <code>access_token</code> (Gunakan di Bearer Auth
+            Hoppscotch)</label
+          >
+          <input
+            type="text"
+            id="accessTokenOutput"
+            readonly
+            placeholder="Otomatis terisi setelah hit endpoint backend..."
+          />
+        </div>
+        <div class="row" style="margin-bottom: 1rem">
+          <button
+            class="secondary"
+            onclick="copyText('accessTokenOutput', this)"
+          >
+            Copy PANARA access_token
+          </button>
+        </div>
+        <label>Full HTTP Response Body:</label>
+        <pre id="backendResponse">Belum ada request dikirim ke backend.</pre>
+      </div>
+    </div>
+
+    <script>
+      // Muat tersimpan dari localStorage
+      window.addEventListener("DOMContentLoaded", () => {
+        const savedClientId = localStorage.getItem("panara_google_client_id");
+        const savedApiUrl = localStorage.getItem("panara_oauth_api_url");
+        if (savedClientId)
+          document.getElementById("clientId").value = savedClientId;
+        if (savedApiUrl) document.getElementById("apiUrl").value = savedApiUrl;
+      });
+
+      function initGoogleSignIn() {
+        const clientId = document.getElementById("clientId").value.trim();
+        if (!clientId) {
+          alert("Masukkan Google Client ID terlebih dahulu.");
+          return;
+        }
+        localStorage.setItem("panara_google_client_id", clientId);
+
+        google.accounts.id.initialize({
+          client_id: clientId,
+          callback: handleCredentialResponse,
+        });
+
+        const container = document.getElementById("googleButtonContainer");
+        container.innerHTML = "";
+        google.accounts.id.renderButton(container, {
+          theme: "filled_blue",
+          size: "large",
+          text: "signin_with",
+          shape: "rectangular",
+        });
+      }
+
+      function handleCredentialResponse(response) {
+        const idToken = response.credential;
+        document.getElementById("idTokenOutput").value = idToken;
+
+        try {
+          const base64Url = idToken.split(".")[1];
+          const base64 = base64Url.replace(/-/g, "+").replace(/_/g, "/");
+          const jsonPayload = decodeURIComponent(
+            atob(base64)
+              .split("")
+              .map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
+              .join(""),
+          );
+          document.getElementById("decodedClaims").textContent = JSON.stringify(
+            JSON.parse(jsonPayload),
+            null,
+            2,
+          );
+        } catch (err) {
+          document.getElementById("decodedClaims").textContent =
+            "Gagal decode JWT payload";
+        }
+      }
+
+      async function testToBackend() {
+        const idToken = document.getElementById("idTokenOutput").value.trim();
+        const apiUrl = document.getElementById("apiUrl").value.trim();
+        const responseBox = document.getElementById("backendResponse");
+
+        if (!idToken) {
+          alert(
+            "Silakan login Google terlebih dahulu untuk mendapatkan id_token.",
+          );
+          return;
+        }
+
+        localStorage.setItem("panara_oauth_api_url", apiUrl);
+        responseBox.textContent = "Mengirim request POST ke " + apiUrl + "...";
+
+        try {
+          const res = await fetch(apiUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            credentials: "include", // Agar cookie HttpOnly panara_refresh_token tersimpan di browser
+            body: JSON.stringify({ id_token: idToken }),
+          });
+
+          const data = await res.json();
+          responseBox.textContent =
+            `HTTP ${res.status} ${res.statusText}\n\n` +
+            JSON.stringify(data, null, 2);
+
+          if (data?.result?.access_token) {
+            document.getElementById("accessTokenOutput").value =
+              data.result.access_token;
+          }
+        } catch (err) {
+          responseBox.textContent =
+            "Gagal terhubung ke backend (Pastikan server menyala & CORS mengizinkan origin ini):\n" +
+            err.message;
+        }
+      }
+
+      function copyText(elementId, btn) {
+        const el = document.getElementById(elementId);
+        if (!el.value) return;
+        navigator.clipboard.writeText(el.value);
+        const original = btn.textContent;
+        btn.textContent = "Tersalin!";
+        setTimeout(() => (btn.textContent = original), 1500);
+      }
+
+      function copyHoppscotchPayload(btn) {
+        const idToken = document.getElementById("idTokenOutput").value.trim();
+        if (!idToken) return;
+        const payload = JSON.stringify({ id_token: idToken }, null, 2);
+        navigator.clipboard.writeText(payload);
+        const original = btn.textContent;
+        btn.textContent = "JSON Body Tersalin!";
+        setTimeout(() => (btn.textContent = original), 1500);
+      }
+    </script>
+  </body>
+</html>

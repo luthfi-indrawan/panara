@@ -2367,20 +2367,20 @@ Layanan HTTP gerbang unggah dokumen anggaran massal (`CSV`, `XLSX`, `PDF`), ekst
 - **method:** `POST`
 - **bearer:** `true` (`Admin` — Yurisdiksi Terikat `claims.region_code`)
 - **description:**
-  - **Apa & Tujuan:** Menerima unggahan berkas laporan belanja/realisasi anggaran (`CSV`, `XLSX`, atau `PDF`), menyimpannya ke penyimpanan berkas lokal/object storage internal, membuat tiket pekerjaan di tabel `ingestion_jobs`, mengekstrak isi berkas menjadi Nota Kas berstatus `STAGING`, serta memperbarui status pekerjaan secara langsung pada proses HTTP.
+  - **Apa & Tujuan:** Menerima unggahan berkas laporan belanja/realisasi anggaran (`CSV` hasil ekspor templat sistem maupun ekspor SIPD/SAKTI, `XLSX`, atau `PDF`), mengarsipkannya ke _bucket_ privat **Supabase Storage (`PANARA-raw-staging`)**, membuat tiket pekerjaan di tabel `ingestion_jobs`, mengekstrak isi berkas menjadi Nota Kas beserta _line-items_ berstatus `STAGING`, serta memperbarui status pekerjaan secara langsung pada proses HTTP.
   - **Sumber Data:**
-    - Penyimpanan Berkas Internal (lokal/volume atau S3-compatible/MinIO): `{region_code}/{fiscal_year}/{job_id}_{sanitized_filename}`.
-    - PostgreSQL `ingestion_jobs`: `id`, `region_code`, `admin_id`, `source_type`, `original_filename`, `storage_uri`, `status`, `total_rows_extracted`, `error_message`, `completed_at`.
-    - PostgreSQL `receipts` & `receipt_items` (hasil ekstraksi berstatus `STAGING`).
-    - Internal HTTP Service (`audit-service`): `POST /internal/v1/audit-logs`.
+    - **Supabase Storage (`PANARA-raw-staging`):** _Bucket_ privat yang diakses menggunakan `SUPABASE_SERVICE_ROLE_KEY` dengan _object path_ `{region_code}/{fiscal_year}/{job_id}_{sanitized_filename}` (disimpan pada kolom `storage_uri`).
+    - **PostgreSQL `ingestion_jobs`:** `id`, `region_code`, `admin_id`, `source_type`, `original_filename`, `storage_uri`, `status`, `total_rows_extracted`, `error_message`, `completed_at`.
+    - **PostgreSQL `regions`, `receipts`, & `receipt_items`** (hasil ekstraksi berstatus `STAGING`).
+    - **Internal HTTP Service (`audit-service`):** `POST /internal/v1/audit-logs`.
   - **Algoritma & Alur Eksekusi:**
     1. Parse permintaan `multipart/form-data` dengan batas ukuran maksimum **50 MB** (`52.428.800` bytes). Validasi _field_ form `fiscal_year` (wajib) dan `budget_cycle` (opsional, default `MURNI`).
-    2. **Validasi Keamanan Berkas (Magic Bytes Sniffing):** Jangan hanya mempercayai ekstensi nama file; periksa 512 byte pertama (_MIME type detection_) untuk memastikan berkas benar-benar bertipe `text/csv`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (`.xlsx`), atau `application/pdf`. Jika tidak sesuai, tolak dengan `422 Unprocessable Entity`.
+    2. **Validasi Keamanan Berkas (Magic Bytes Sniffing & Struktur CSV):** Periksa 512 byte pertama (_MIME type detection_) untuk memastikan berkas benar-benar bertipe `text/csv` (termasuk validasi keberadaan kolom wajib templat CSV PANARA/SP2D), `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (`.xlsx`), atau `application/pdf`. Jika tidak sesuai, tolak dengan `422 Unprocessable Entity`.
     3. Bangkitkan `job_id` (UUIDv4) dan sanitasi `original_filename` dari karakter _path traversal_ (`../`).
-    4. Simpan berkas ke penyimpanan internal dan sisipkan baris baru ke `ingestion_jobs` dengan `region_code = claims.region_code`, `admin_id = claims.sub`, `source_type = 'FILE_UPLOAD'`, dan `status = 'PROCESSING'`.
-    5. Ekstrak data transaksi & _line-items_ dari berkas CSV/XLSX/PDF, bangkitkan `specs_embedding` serta jalankan kalkulasi kewajaran harga, lalu simpan ke `receipts` dan `receipt_items` dengan `status = 'STAGING'` dan `ingestion_job_id = job_id`.
+    4. Unggah berkas mentah ke _bucket_ privat **Supabase Storage (`PANARA-raw-staging`)** via Supabase Storage API (`POST /storage/v1/object/PANARA-raw-staging/{region_code}/{fiscal_year}/{job_id}_{sanitized_filename}`) dengan header otorisasi `SUPABASE_SERVICE_ROLE_KEY`, lalu sisipkan baris baru ke `ingestion_jobs` dengan `region_code = claims.region_code`, `admin_id = claims.sub`, `source_type = 'FILE_UPLOAD'`, `storage_uri = 'PANARA-raw-staging/{region_code}/{fiscal_year}/{job_id}_{sanitized_filename}'`, dan `status = 'PROCESSING'`.
+    5. Ekstrak data transaksi & _line-items_ dari berkas CSV/XLSX/PDF, lakukan _hashing_ SHA-256 pada NPWP rekanan (`vendor_npwp_hash` menggunakan `SYSTEM_PEPPER_SALT`) sesuai UU PDP, bangkitkan `specs_embedding`, serta jalankan kalkulasi kewajaran harga berbasis `ikk_index` wilayah. Simpan ke `receipts` dan `receipt_items` dengan `status = 'STAGING'` dan `ingestion_job_id = job_id` menggunakan _composite unique key_ `(region_code, fiscal_year, sp2d_number)` agar pengunggahan ulang berkas CSV memperbarui draf `STAGING` secara idempoten tanpa duplikasi.
     6. Jika ekstraksi berhasil, perbarui `ingestion_jobs` menjadi `status = 'WAITING_REVIEW'`, isi `total_rows_extracted` dan `completed_at = NOW()`. Jika gagal parse/ekstraksi, perbarui `status = 'FAILED'`, catat `error_message`, dan kembalikan respons galat `422 Unprocessable Entity`.
-    7. Kirim catatan aktivitas unggah/ekstraksi ke `POST /internal/v1/audit-logs` (`action: "CREATE"`, `entity_type: "INGESTION_JOB"`)[cite: 1, 2].
+    7. Kirim catatan aktivitas unggah/ekstraksi ke `POST /internal/v1/audit-logs` (`action: "CREATE"`, `entity_type: "INGESTION_JOB"`).
 
 - **request:**
   - **Headers:**
@@ -2388,10 +2388,10 @@ Layanan HTTP gerbang unggah dokumen anggaran massal (`CSV`, `XLSX`, `PDF`), ekst
     Authorization: Bearer <admin_access_token>
     Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW
     ```
-  - **Form-Data Body:**
-    - `file` (`binary file`, wajib): Berkas `.csv`, `.xlsx`, atau `.pdf` (maks. 50 MB).
-    - `fiscal_year` (`integer`, wajib): Tahun anggaran berkas (contoh: `2026`).
-    - `budget_cycle` (`string`, opsional, default: `MURNI`): `MURNI` atau `PERUBAHAN`[cite: 2].
+- **Form-Data Body:**
+  - `file` (`binary file`, wajib): Berkas `.csv`, `.xlsx`, atau `.pdf` (maks. 50 MB).
+  - `fiscal_year` (`integer`, wajib): Tahun anggaran berkas (contoh: `2026`).
+  - `budget_cycle` (`string`, opsional, default: `MURNI`): `MURNI` atau `PERUBAHAN`.
 
 - **response:**
   - **Success (`200 OK` / `201 Created`):**
@@ -2399,38 +2399,39 @@ Layanan HTTP gerbang unggah dokumen anggaran massal (`CSV`, `XLSX`, `PDF`), ekst
     ```json
     {
       "code": 200,
-      "message": "Berkas berhasil diunggah dan diekstrak ke antrean review STAGING",
+      "message": "Berkas berhasil diarsipkan ke Supabase Storage dan diekstrak ke antrean review STAGING",
       "result": {
         "job_id": "77889900-aabb-4ccd-8eef-112233445566",
         "region_code": "32.75",
         "source_type": "FILE_UPLOAD",
-        "original_filename": "Realisasi_Belanja_TW4_Kota_Bekasi_2026.pdf",
+        "original_filename": "Realisasi_SP2D_Kota_Bekasi_2026.csv",
+        "storage_uri": "PANARA-raw-staging/32.75/2026/77889900-aabb-4ccd-8eef-112233445566_Realisasi_SP2D_Kota_Bekasi_2026.csv",
         "status": "WAITING_REVIEW",
         "total_rows_extracted": 48,
-        "created_at": "2026-12-04T22:10:00+07:00",
-        "completed_at": "2026-12-04T22:10:12+07:00"
+        "created_at": "2026-12-13T01:00:00+07:00",
+        "completed_at": "2026-12-13T01:00:04+07:00"
       }
     }
     ```
 
-  - **Error (`413 Payload Too Large` — Ukuran Berkas Melebihi 50 MB):**
+- **Error (`413 Payload Too Large` — Ukuran Berkas Melebihi 50 MB):**
 
-    ```json
-    {
-      "code": 413,
-      "message": "Unggahan berkas ditolak",
-      "error": "FILE_TOO_LARGE (file): Ukuran berkas melebihi batas maksimal 50 MB (52428800 bytes)"
-    }
-    ```
+  ```json
+  {
+    "code": 413,
+    "message": "Unggahan berkas ditolak",
+    "error": "FILE_TOO_LARGE (file): Ukuran berkas melebihi batas maksimal 50 MB (52428800 bytes)"
+  }
+  ```
 
-  - **Error (`422 Unprocessable Entity` — Format Berkas Tidak Didukung):**
-    ```json
-    {
-      "code": 422,
-      "message": "Format berkas tidak valid",
-      "error": "UNSUPPORTED_FILE_FORMAT (file): Hanya berkas berformat CSV, XLSX, atau PDF yang diperbolehkan"
-    }
-    ```
+- **Error (`422 Unprocessable Entity` — Format Berkas Tidak Didukung):**
+  ```json
+  {
+    "code": 422,
+    "message": "Format berkas tidak valid",
+    "error": "UNSUPPORTED_FILE_FORMAT (file): Hanya berkas berformat CSV, XLSX, atau PDF yang diperbolehkan"
+  }
+  ```
 
 ---
 
@@ -2572,34 +2573,38 @@ Layanan HTTP gerbang unggah dokumen anggaran massal (`CSV`, `XLSX`, `PDF`), ekst
 - **name:** `http-sync-external-ingestion-data`
 - **endpoint:** `/internal/v1/ingestion/sync-external`
 - **method:** `POST`
-- **bearer:** `true` (`Internal Service / Admin`)
+- **bearer:** `true` (`Internal Service / GitHub Actions Cron / Admin`)
 - **description:**
-  - **Apa & Tujuan:** Menarik data pagu dan realisasi dari sumber API eksternal (SIKD/DJPK Kemenkeu & LKPP) melalui HTTP dan melakukan _upsert_ rekonsiliasi berdasarkan kunci `(region_code, fiscal_year, sp2d_number)` agar tidak menduplikasi data manual daerah, serta mencatat log audit via HTTP internal[cite: 1, 2].
+  - **Apa & Tujuan:** Endpoint sinkronisasi terjadwal yang dipicu pada jam tertentu di luar jam sibuk oleh _cron workflow_ **GitHub Actions** (menggunakan `INTERNAL_SERVICE_TOKEN`) maupun Admin untuk menarik postur pagu dan realisasi anggaran makro dari sumber resmi pemerintah (**SIKD DJPK Kemenkeu** untuk APBD Provinsi & Kab/Kota serta **BPS WebAPI** untuk APBN) tanpa bertabrakan (_non-collision_) dengan antrean unggahan CSV maupun input satuan Admin wilayah.
   - **Sumber Data:**
-    - Eksternal: API terbuka SIKD/DJPK Kemenkeu & LKPP.
-    - PostgreSQL `ingestion_jobs`, `budgets`, `receipts`, dan `receipt_items`.
+    - Eksternal: Portal Data SIKD DJPK Kemenkeu (`djpk.kemenkeu.go.id/portal/data/apbd`) & BPS WebAPI (`webapi.bps.go.id`).
+    - PostgreSQL `regions`, `ingestion_jobs`, `budgets`, dan `receipts`.
     - Internal HTTP Service (`audit-service`): `POST /internal/v1/audit-logs`.
   - **Algoritma & Alur Eksekusi:**
-    1. Validasi payload `fiscal_year` (wajib), `budget_cycle` (opsional, default `MURNI`), dan `region_code` (opsional; jika kosong maka menyinkronkan seluruh wilayah aktif).
-    2. Buat record `ingestion_jobs` dengan `source_type = 'API_SYNC'` dan `status = 'PROCESSING'`.
-    3. Tarik data dari API eksternal, lakukan _upsert_ rekonsiliasi berdasarkan kunci `(region_code, fiscal_year, sp2d_number)` tanpa menimpa input manual yang sudah dipublikasikan secara berbeda, serta jalankan _Price Reality Check_ untuk item belanja yang masuk.
-    4. Perbarui status `ingestion_jobs` menjadi `COMPLETED` (atau `FAILED` jika sumber eksternal gagal diakses) beserta jumlah record yang diproses.
-    5. Kirim catatan rekonsiliasi secara sinkron via HTTP internal ke `POST /internal/v1/audit-logs` (`action: "RECONCILE"`, `entity_type: "INGESTION_SYNC"`)[cite: 1, 2].
+    1. Validasi otorisasi layanan (`INTERNAL_SERVICE_TOKEN` dari _runner_ GitHub Actions atau JWT `Admin`) dan payload JSON: `fiscal_year` (wajib), `budget_cycle` (opsional, default `MURNI`), serta `region_code` (opsional; jika dikosongkan maka menyinkronkan seluruh wilayah aktif di tabel `regions`).
+    2. **Pencegahan Tabrakan (_Job Lock Check_):** Periksa tabel `ingestion_jobs` untuk memastikan tidak ada pekerjaan `FILE_UPLOAD` atau `API_SYNC` yang masih berstatus `PROCESSING` pada cakupan `region_code` terkait. Jika masih ada pekerjaan aktif, kembalikan `409 Conflict` agar eksekusi GitHub Actions tidak bertabrakan dengan unggahan berkas Admin.
+    3. Buat record baru pada `ingestion_jobs` dengan `source_type = 'API_SYNC'` dan `status = 'PROCESSING'`.
+    4. **Pemisahan Jalur & Rekonsiliasi Idempoten:**
+       - Tarik postur pagu dan realisasi belanja dari SIKD DJPK (resolusi otomatis kode `provinsi` dan `pemda` berdasarkan `regions`) dan BPS WebAPI (`region_code = '00'`), lalu lakukan _upsert_ pada tabel `budgets` menggunakan kunci unik `(region_code, fiscal_year, budget_cycle, sector_code)`.
+       - Pada tabel `receipts`, sinkronisasi terjadwal tidak pernah menimpa rincian transaksi maupun status publikasi (`PUBLISHED`) yang telah diinput satuan (`MANUAL_ENTRY`) atau diunggah melalui CSV/XLSX/PDF (`FILE_UPLOAD`) oleh Admin daerah.
+    5. Perbarui status `ingestion_jobs` menjadi `COMPLETED` (atau `FAILED` jika sumber eksternal gagal diakses) beserta jumlah record yang diperbarui, lalu segarkan `mv_macro_budget_summary`.
+    6. Kirim catatan sinkronisasi terjadwal secara sinkron via HTTP internal ke `POST /internal/v1/audit-logs` (`action: "RECONCILE"`, `entity_type: "INGESTION_SYNC"`).
 
 - **request:**
   - **Headers:**
     ```http
-    Authorization: Bearer <internal_or_admin_token>
+    Authorization: Bearer <internal_service_or_admin_token>
     Content-Type: application/json
     ```
-  - **Body:**
-    ```json
-    {
-      "region_code": "32.75",
-      "fiscal_year": 2026,
-      "budget_cycle": "MURNI"
-    }
-    ```
+- **Body:**
+
+  ```json
+  {
+    "region_code": "32.75",
+    "fiscal_year": 2026,
+    "budget_cycle": "MURNI"
+  }
+  ```
 
 - **response:**
   - **Success (`200 OK`):**
@@ -2607,28 +2612,38 @@ Layanan HTTP gerbang unggah dokumen anggaran massal (`CSV`, `XLSX`, `PDF`), ekst
     ```json
     {
       "code": 200,
-      "message": "Sinkronisasi dan rekonsiliasi data eksternal berhasil dijalankan",
+      "message": "Sinkronisasi terjadwal dan rekonsiliasi data makro berhasil dijalankan",
       "result": {
         "job_id": "8899aabb-ccdd-4eee-8fff-001122334455",
         "region_code": "32.75",
         "fiscal_year": 2026,
         "budget_cycle": "MURNI",
         "status": "COMPLETED",
-        "upserted_budgets_count": 12,
-        "upserted_receipts_count": 34,
-        "synced_at": "2026-12-06T18:31:00+07:00"
+        "upserted_budgets_count": 7,
+        "upserted_receipts_count": 0,
+        "synced_at": "2026-12-13T02:00:08+07:00"
       }
     }
     ```
 
-  - **Error (`502 Bad Gateway` — Gagal Terhubung ke API Eksternal):**
-    ```json
-    {
-      "code": 502,
-      "message": "Sinkronisasi data eksternal gagal",
-      "error": "EXTERNAL_API_UNAVAILABLE: Gagal mengambil data dari layanan API eksternal SIKD/LKPP"
-    }
-    ```
+- **Error (`409 Conflict` — Pekerjaan Unggahan atau Sinkronisasi Lain Sedang Berjalan):**
+
+  ```json
+  {
+    "code": 409,
+    "message": "Sinkronisasi ditunda untuk mencegah tabrakan data",
+    "error": "INGESTION_JOB_IN_PROGRESS: Masih terdapat proses unggahan berkas atau sinkronisasi yang sedang berjalan pada wilayah terkait"
+  }
+  ```
+
+- **Error (`502 Bad Gateway` — Gagal Terhubung ke API Eksternal):**
+  ```json
+  {
+    "code": 502,
+    "message": "Sinkronisasi data eksternal gagal",
+    "error": "EXTERNAL_API_UNAVAILABLE: Gagal mengambil data dari layanan SIKD DJPK Kemenkeu / BPS WebAPI"
+  }
+  ```
 
 ## 7. Domain 7: `news-service`
 
@@ -2990,7 +3005,7 @@ Layanan HTTP komunikasi dua arah yang menautkan masukan, pertanyaan, dan pelapor
 ### 8.1 `http-list-receipt-feedbacks`
 
 - **name:** `http-list-receipt-feedbacks`
-- **endpoint:** `/api/v1/receipts/:receipt_id/feedbacks`
+- **endpoint:** `/api/v1/receipts/:id/feedbacks`
 - **method:** `GET`
 - **bearer:** `false` (Public Endpoint — Opsional `Bearer` token untuk mendeteksi status `has_upvoted` pengguna yang sedang login)
 - **description:**
@@ -3058,7 +3073,7 @@ Layanan HTTP komunikasi dua arah yang menautkan masukan, pertanyaan, dan pelapor
 ### 8.2 `http-list-news-feedbacks`
 
 - **name:** `http-list-news-feedbacks`
-- **endpoint:** `/api/v1/news/:news_id/feedbacks`
+- **endpoint:** `/api/v1/news/:slug/feedbacks`
 - **method:** `GET`
 - **bearer:** `false` (Public Endpoint — Opsional `Bearer` token untuk flag `has_upvoted`)
 - **description:**
@@ -3305,7 +3320,7 @@ Layanan HTTP komunikasi dua arah yang menautkan masukan, pertanyaan, dan pelapor
 ### 8.6 `http-create-official-clarification`
 
 - **name:** `http-create-official-clarification`
-- **endpoint:** `/api/v1/admin/receipts/:receipt_id/clarifications`
+- **endpoint:** `/api/v1/admin/receipts/:id/clarifications`
 - **method:** `POST`
 - **bearer:** `true` (`Admin` — Yurisdiksi Terikat `claims.region_code`)
 - **description:**
