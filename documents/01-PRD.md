@@ -42,7 +42,7 @@ Akun Admin terikat secara ketat pada kode yurisdiksi instansinya (`region_code`)
   2. **Admin Pemerintah Provinsi (Kode 2 digit, misal `32`):** Mengelola data APBD Provinsi dan penyaluran ke Kabupaten/Kota di bawahnya.
   3. **Admin Pemerintah Kabupaten/Kota (Kode 4 digit, misal `32.75`):** Mengelola data APBD Kab/Kota, Organisasi Perangkat Daerah (OPD) terkait, hingga rincian Nota Kas daerahnya.
 - **Tanggung Jawab Utama Admin:**
-  - Melakukan **Input Manual** (form satuan atau unggah massal CSV/XLSX/PDF) untuk data kas dan belanja daerah, serta memvalidasi hasil ekstraksi dokumen pada tahap _staging_.
+  - Mengunggah berkas data anggaran dan belanja daerah berformat **CSV** (`http-upload-ingestion-file`), memantau antrean pekerjaan ekstraksi (`http-list-ingestion-jobs`), meninjau hasil ekstraksi _raw JSON_ pada tahap _staging_ (`http-get-ingestion-job-detail`), serta memperbarui status persetujuan (`APPROVED`) sebelum data dimasukkan secara permanen ke portal publik.
   - Memublikasikan **News / Pembaruan Program Anggaran** resmi daerahnya.
   - Memantau _feedback_ warga serta peringatan deviasi harga pada instansinya, lalu menerbitkan **Klarifikasi Resmi (_Official Clarification_)** beserta dokumen bukti pendukung.
 
@@ -67,8 +67,8 @@ Untuk mencegah _scope creep_ dan memastikan stabilitas fondasi data, pengembanga
 
 #### Sisi Admin (Pemerintah)
 
-1. **Jurisdiction Budget & Cash Management (_Hybrid Ingestion + Staging_):**
-   - Form input manual satuan dan unggah massal (CSV/XLSX/PDF) dengan antarmuka **Pratinjau & Konfirmasi (_Human-in-the-Loop Verification_)** sebelum data dipublikasikan ke portal publik.
+1. **Jurisdiction Budget & Cash Management (_CSV Ingestion + Staging Approval Pipeline_):**
+   - Unggah berkas **CSV** (`http-upload-ingestion-file`) yang otomatis diarsipkan ke _storage_, diekstrak menjadi **raw JSON** di _storage_ dengan status `STAGING`, dan ditinjau oleh Admin melalui daftar pekerjaan (`http-list-ingestion-jobs`) serta detail hasil ekstraksi (`http-get-ingestion-job-detail`) untuk diperbarui statusnya menjadi `APPROVED` sebelum diproses permanen secara terjadwal pada pukul `00.00` (`http-sync-ingestion-data`).
 2. **Official Clarification System (_Tanggapan & Klarifikasi Resmi_):**
    - Membalas _feedback_ warga atau memberikan pernyataan klarifikasi pada item Nota Kas yang terkena penanda deviasi harga tinggi.
    - Mendukung unggah lampiran bukti pendukung (PDF spesifikasi teknis e-Katalog atau berita acara negosiasi) yang otomatis dipindai untuk penyamaran data pribadi, serta menyematkan lencana **"Klarifikasi Resmi Pemerintah Terverifikasi"**.
@@ -88,24 +88,26 @@ Untuk mencegah _scope creep_ dan memastikan stabilitas fondasi data, pengembanga
 
 ## 4. Arsitektur & Alur Kerja Sistem
 
-Sistem bekerja dalam empat lapisan terintegrasi yang dipisahkan antara jalur pemrosesan latar belakang (_asynchronous worker_) dan jalur baca publik berkecepatan tinggi.
+Sistem bekerja dalam empat lapisan terintegrasi yang dipisahkan antara jalur pemrosesan latar belakang (_asynchronous worker_), gerbang verifikasi _staging_ berbasis _object storage_, dan jalur baca publik berkecepatan tinggi.
 
-Mengingat keterbatasan API terbuka pemerintah yang umumnya hanya menyediakan agregat anggaran makro tanpa rincian transaksi per item, proses masuknya data ke **PANARA** dirancang melalui kombinasi **input terkurasi oleh Admin wilayah** dan **sinkronisasi terjadwal di luar jam sibuk** yang dijalankan secara asinkron oleh _background worker_:
+### 4.1 Tahap 1: Ingestion CSV, Staging Raw JSON, & Sinkronisasi Permanen
 
-1. **Input Satuan, Ekspor/Unggah CSV, & Arsip Staging (`MANUAL_ENTRY` & `FILE_UPLOAD`):**
-   - **Input Satuan & Unggah Berkas:** Admin wilayah (Pusat, Provinsi, maupun Kab/Kota) dapat mencatat rincian Nota Kas secara satuan melalui formulir dashboard maupun mengunggah berkas ekspor berformat **CSV, XLSX, atau PDF** (seperti laporan realisasi SP2D/LPJ dari SIPD atau SAKTI). Sistem juga menyediakan fitur **ekspor ke CSV** sebagai templat pengisian massal maupun arsip audit luring (_offline_) instansi.
-   - **Penyimpanan Berkas Mentah (Supabase Storage):** Setiap berkas yang diunggah otomatis diarsipkan terlebih dahulu ke _bucket_ privat **Supabase Storage (`PANARA-raw-staging`)** dengan struktur _path_ `{region_code}/{fiscal_year}/{job_id}_{sanitized_filename}` sebelum diuraikan oleh _parser_ Go (`CSV/XLSX`) maupun layanan ekstraksi dokumen (`pdfplumber` + _OCR fallback_ untuk PDF hasil pindaian).
-   - **Staging & Verification Gate:** Seluruh hasil input maupun ekstraksi berkas masuk ke status `STAGING` (`WAITING_REVIEW`). Admin wilayah wajib meninjau dan menyetujui data pada antarmuka pratinjau sebelum dipublikasikan (`PUBLISHED`) ke portal warga.
+Proses masuknya data anggaran dan rincian Nota Kas ke **PANARA** dirancang menggunakan mekanisme _staged ingestion_ berbasis berkas **CSV** dan _raw JSON_ di _object storage_, sehingga setiap baris data melewati validasi struktur otomatis maupun peninjauan Admin sebelum masuk ke tabel produksi utama:
 
-2. **Sinkronisasi Terjadwal via GitHub Actions (`API_SYNC` Cron Scheduler):**
-   - **Penjadwalan Terpusat di Luar Jam Sibuk:** Alih-alih menarik API eksternal secara _real-time_ saat pengguna mengakses aplikasi, penarikan data otomatis dijadwalkan pada jam tertentu (misalnya dini hari pukul `02.00 WIB`) menggunakan _cron workflow_ **GitHub Actions**.
-   - **Pemicu Endpoint Internal:** Pada jadwal yang ditentukan, _runner_ GitHub Actions memanggil _endpoint_ internal backend (`POST /internal/v1/ingestion/sync-external`) menggunakan kredensial layanan (`INTERNAL_SERVICE_TOKEN`).
-   - **Fokus Data Makro:** Proses sinkronisasi ini bertugas memperbarui pagu dan realisasi anggaran makro dari sumber pemerintah yang stabil (**SIKD DJPK Kemenkeu** untuk APBD Provinsi/Kabupaten/Kota serta **BPS WebAPI** untuk indikator APBN).
+1. **Unggah Berkas CSV & Ekstraksi ke Staging (`http-upload-ingestion-file`):**
+   - **Upload & Simpan CSV Mentah ke Storage:** Admin wilayah (Pusat, Provinsi, maupun Kab/Kota) mengunggah berkas data berformat **CSV** melalui layanan `http-upload-ingestion-file`. Sistem mencatat entri pekerjaan baru pada tabel `ingestion_jobs` dan menyimpan berkas CSV mentah ke _bucket_ privat **Google Cloud Storage (`PANARA-raw-staging`)** dengan struktur _path_ `{region_code}/{fiscal_year}/{job_id}/raw_{sanitized_filename}.csv`.
+   - **Ekstraksi Data & Penyimpanan Raw JSON:** Layanan ekstraksi menguraikan isi berkas CSV, melakukan validasi skema serta normalisasi tipe data, lalu menyimpan hasil ekstraksi tersebut dalam format **raw JSON** kembali ke _bucket_ `PANARA-raw-staging` pada _path_ `{region_code}/{fiscal_year}/{job_id}/extracted_staging.json`.
+   - **Pembaruan Status ke `STAGING`:** Setelah berkas _raw JSON_ berhasil tersimpan di _storage_, sistem memperbarui status _job_ pada `ingestion_jobs` menjadi **`STAGING`** (siap ditinjau Admin).
 
-3. **Mekanisme Anti-Tabrakan & Rekonsiliasi Data (_Non-Collision & Idempotency_):**
-   - **Pemisahan Jalur Pembaruan:** Sinkronisasi terjadwal dari GitHub Actions difokuskan pada tabel anggaran makro (`budgets` dengan kunci unik `region_code` + `fiscal_year` + `budget_cycle` + `sector_code`), sedangkan rincian belanja mikro (`receipts` & `receipt_items`) bersumber dari input satuan dan unggahan CSV/XLSX/PDF Admin wilayah sehingga kedua jalur tidak saling menimpa.
-   - **Idempotensi & Prioritas Verifikasi Admin:** Setiap Nota Kas dikunci menggunakan _composite unique key_ `(region_code, fiscal_year, sp2d_number)`. Apabila proses sinkronisasi menemukan nomor SP2D yang sudah lebih dulu diinput atau diverifikasi (`PUBLISHED`) oleh Admin daerah, sistem hanya melengkapi metadata yang kosong tanpa menimpa rincian item maupun status publikasi yang telah disahkan Admin.
-   - **Job Locking:** Setiap eksekusi `sync-external` memeriksa status antrean aktif pada tabel `ingestion_jobs` agar jadwal GitHub Actions tidak bertabrakan dengan pemrosesan unggahan CSV Admin yang sedang berlangsung.
+2. **Pemantauan Antrean & Peninjauan Hasil Ekstraksi oleh Admin (`http-list-ingestion-jobs` & `http-get-ingestion-job-detail`):**
+   - **Daftar Pekerjaan Ingestion (`http-list-ingestion-jobs`):** Admin wilayah dapat melihat seluruh daftar riwayat dan antrean _ingestion job_ sesuai kode yurisdiksinya (`region_code`), lengkap dengan status terkini (`PROCESSING`, `STAGING`, `APPROVED`, `REJECTED`, `SYNCED`).
+   - **Inspeksi Detail & Raw JSON (`http-get-ingestion-job-detail`):** Admin membuka detail _job_ berstatus `STAGING` untuk memeriksa langsung isi **raw JSON** hasil ekstraksi yang tersimpan di _storage_.
+   - **Review & Pembaruan Status (`APPROVED` / `REJECTED`):** Admin meninjau kewajaran dan kelengkapan data hasil ekstraksi. Apabila terdapat penyesuaian hasil tinjauan, pembaruan disimpan kembali sebagai **raw JSON** terkurasi di _storage_ dan Admin memperbarui status _job_ menjadi **`APPROVED`** (atau `REJECTED` jika berkas ditolak). Data pada tahap ini belum masuk ke tabel produksi publik sampai jadwal sinkronisasi berjalan.
+
+3. **Sinkronisasi & Penyimpanan Permanen Terjadwal Pukul 00.00 (`http-sync-ingestion-data`):**
+   - **Otomasi Terjadwal Harian (`00.00 WIB`):** Sebuah _automation_ / _cron scheduler_ (seperti Cloud Scheduler atau GitHub Actions) berjalan setiap hari pada pukul **`00.00 WIB`** dan memicu layanan **`http-sync-ingestion-data`** menggunakan kredensial layanan internal.
+   - **Pemindaian Job Berstatus `APPROVED`:** Layanan `http-sync-ingestion-data` membaca daftar pekerjaan pada tabel `ingestion_jobs` yang telah berstatus **`APPROVED`**.
+   - **Insert Permanen & Idempotensi:** Untuk setiap _job_ yang sudah `APPROVED`, layanan mengambil berkas **raw JSON** terverifikasi dari _storage_, lalu melakukan operasi **insert permanen** ke tabel produksi utama (`budgets`, `receipts` dengan status `PUBLISHED`, dan `receipt_items`) di dalam transaksi database atomik. Setiap Nota Kas dikunci menggunakan _composite unique key_ `(region_code, fiscal_year, sp2d_number)` disertai _job locking_ agar proses sinkronisasi bersifat idempoten dan bebas duplikasi. Setelah proses _insert_ selesai, status _job_ diperbarui menjadi **`SYNCED`**.
 
 ### 4.2 Tahap 2: Pemrosesan, Grouping, & Zone-Adjusted Price Reality Check
 
@@ -158,6 +160,7 @@ Seluruh nominal mata uang wajib menggunakan tipe data _fixed-point decimal_ (`NU
 | Nama Tabel       | Deskripsi & Kolom Kunci                                                                                                                                                                | Indeks & Aturan Penting                                                                                                    |
 | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
 | `regions`        | Master data wilayah (`region_code` PK, `parent_code`, `name`, `level`, `ikk_index`).                                                                                                   | Menggunakan kode standar Kemendagri (`00`, `32`, `32.75`).                                                                 |
+| `ingestion_jobs` | Pelacak proses unggah & tinjauan CSV (`id`, `region_code`, `fiscal_year`, `uploaded_by`, `raw_csv_path`, `staging_json_path`, `status`, `reviewed_by`, `created_at`, `updated_at`).    | Indeks pada `(region_code, status, created_at DESC)`. Status: `PROCESSING`, `STAGING`, `APPROVED`, `REJECTED`, `SYNCED`.   |
 | `budgets`        | Pagu dan realisasi makro (`id`, `region_code`, `fiscal_year`, `budget_cycle`, `sector_code`, `allocated_amount`, `spent_amount`).                                                      | Composite unique index pada `(region_code, fiscal_year, budget_cycle, sector_code)`.                                       |
 | `receipts`       | Header Nota Kas (`id`, `region_code`, `fiscal_year`, `sp2d_number`, `rup_code`, `vendor_name`, `vendor_npwp_hash`, `transaction_date`, `total_amount`, `source_type`, `status`).       | Unique index pada `(region_code, fiscal_year, sp2d_number)` untuk idempotensi. Status: `STAGING`, `PUBLISHED`, `ARCHIVED`. |
 | `receipt_items`  | Rincian item belanja (`id`, `receipt_id`, `kbki_code`, `item_name`, `specs_jsonb`, `specs_embedding`, `qty`, `unit`, `unit_price`, `benchmark_price`, `deviation_pct`, `flag_status`). | GIN index pada `specs_jsonb` dan HNSW index (`pgvector`) pada `specs_embedding`.                                           |
@@ -172,11 +175,11 @@ Seluruh nominal mata uang wajib menggunakan tipe data _fixed-point decimal_ (`NU
 
 - **Frontend:** React.js (Next.js / Vite SPA-SSR), di-hosting pada **Vercel** atau **Netlify**.
 - **Core Backend REST API:** **Golang** dengan _framework_ **Gin**, di-hosting pada **Google Cloud Run** (_stateless auto-scaling_).
-- **Document Ingestion Worker:** Layanan mikro **Python** (`pdfplumber`, `openpyxl`, OCR) yang berjalan sebagai _subscriber_ **Google Cloud Pub/Sub**.
+- **Data Ingestion & Scheduled Sync:** Layanan pemrosesan CSV menjadi _raw JSON_ di _storage_ serta penjadwalan _cron_ harian pukul `00.00 WIB` untuk menjalankan sinkronisasi permanen (`http-sync-ingestion-data`).
 - **Database Utama:** **PostgreSQL** (Google Cloud SQL) dengan ekstensi `pgvector` untuk pencarian kemiripan spesifikasi barang.
 - **In-Memory Store & Cache:** **Redis** (Google Cloud Memorystore) untuk caching agregasi Peta/Sankey, _rate limiting_, dan _token revocation list_.
 - **Penyimpanan Objek (_Object Storage_):** **Google Cloud Storage (GCS)** yang dipisah menjadi dua _bucket_:
-  - `PANARA-raw-staging` (_Private_): Menyimpan file mentah unggahan Admin (CSV, XLSX, PDF).
+  - `PANARA-raw-staging` (_Private_): Menyimpan berkas CSV mentah unggahan Admin serta berkas **raw JSON** hasil ekstraksi dan tinjauan pada tahap _staging_.
   - `PANARA-public-evidence` (_Public Read-Only_): Menyimpan lampiran bukti klarifikasi resmi yang telah melalui proses penyamaran data pribadi.
 - **Autentikasi & Otorisasi:**
   - **Admin:** _Short-lived JWT Access Token_ (15 menit) + _Refresh Token Rotation_ yang tersimpan di Redis (memungkinkan pencabutan sesi instan jika akun diretas atau pejabat dimutasi) dengan klaim `role` dan `region_code`.
