@@ -9,7 +9,7 @@ Seluruh sistem dibagi ke dalam **10 domain fungsional** berbentuk **HTTP Service
 3. **`regions`** — Master hierarki wilayah Kemendagri dan faktor pengali kemahalan daerah (`ikk_index`).
 4. **`budgets`** — Data pagu vs. realisasi makro untuk Peta Indonesia dan _Sankey Diagram_.
 5. **`receipts`** — Transaksi belanja pemerintah (_Nota Kas / Digital Public Receipt_) dan _Price Reality Check_.
-6. **`ingestion`** — Unggah berkas massal (CSV/XLSX/PDF), ekstraksi dokumen via HTTP, dan sinkronisasi API pusat.
+6. **`ingestion`** — Unggah berkas CSV ke _storage_, ekstraksi ke _raw JSON_ berstatus `STAGING`, peninjauan Admin, dan sinkronisasi permanen terjadwal pukul `00.00 WIB`.
 7. **`news`** — Publikasi berita realisasi anggaran (_Civic News_) yang tertaut ke Nota Kas.
 8. **`feedbacks`** — Komentar/laporan warga, sistem _upvote_, klarifikasi resmi Admin, dan penyamaran PII via HTTP.
 9. **`audit`** — Pencatatan rekam jejak perubahan data Admin secara permanen (_immutable_) melalui HTTP internal & publik.
@@ -41,6 +41,7 @@ flowchart TD
 
     HTTP_Services --> PG[(PostgreSQL + pgvector)]
     HTTP_Services --> Redis[(Redis Cache & Denylist)]
+
 ```
 
 ---
@@ -106,8 +107,8 @@ flowchart TD
 #### Daftar HTTP Endpoint (`region-service`)
 
 | Method  | Endpoint Path                      | Hak Akses   | Deskripsi & Cara Kerja                                                                                                             |
-| ------- | ---------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- | --- | -------------------------------------------------- |
-| `GET`   | `/api/v1/regions`                  | Public      | Mengambil daftar wilayah datar dengan filter opsional `?level=1                                                                    | 2   | 3`, `?parent_code=32`, atau pencarian `?q=bekasi`. |
+| ------- | ---------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`   | `/api/v1/regions`                  | Public      | Mengambil daftar wilayah datar dengan filter opsional `?level=1                                                                    |
 | `GET`   | `/api/v1/regions/tree`             | Public      | Mengambil struktur pohon hierarki wilayah lengkap (Pusat $\rightarrow$ Provinsi $\rightarrow$ Kab/Kota) untuk navigasi _dropdown_. |
 | `GET`   | `/api/v1/regions/:region_code`     | Public      | Mengambil detail wilayah tertentu beserta nilai `ikk_index` yang sedang berlaku.                                                   |
 | `PATCH` | `/api/v1/regions/:region_code/ikk` | Admin Pusat | Memperbarui nilai faktor pengali kemahalan daerah (`ikk_index`) berdasarkan rilis tahunan BPS dan memperbarui _cache_ wilayah.     |
@@ -166,20 +167,25 @@ flowchart TD
 
 - **Tipe Layanan:** HTTP REST Service (_Synchronous_)
 - **Fase Rilis:** Fase 1 (MVP)
-- **Tabel Database:** `ingestion_jobs` (+ penyimpanan berkas lokal/object storage & akses ke `receipts` / `budgets`).
+- **Tabel Database:** `ingestion_jobs` (+ _Object Storage_ untuk berkas CSV mentah & _raw JSON_ hasil ekstraksi, serta akses ke `budgets`, `receipts`, dan `receipt_items` saat sinkronisasi permanen).
 - **Deskripsi:**
-- **Apa itu:** Layanan gerbang unggah berkas laporan anggaran (CSV, XLSX, PDF), ekstraksi data dokumen secara langsung melalui HTTP, pemantau status _job_, serta sinkronisasi data eksternal.
-- **Untuk apa:** Memungkinkan Admin daerah mengunggah berkas laporan dan mengekstraknya menjadi data _staging_ tanpa antrean broker pesan eksternal, sekaligus mendukung rekonsiliasi data pagu/realisasi dari sumber API eksternal (SIKD/DJPK Kemenkeu & LKPP).
-- **Bagaimana cara kerjanya:** Saat berkas diunggah ke _endpoint_ HTTP, layanan menyimpan berkas ke penyimpanan lokal/S3-compatible, membuat record `ingestion_jobs`, mengekstrak isi berkas (CSV/XLSX/PDF + OCR & embedding `specs_embedding`), menyimpan hasil ke `receipts` berstatus `STAGING`, dan memperbarui status _job_ (`QUEUED`, `PROCESSING`, `WAITING_REVIEW`, `COMPLETED`, `FAILED`). Sinkronisasi eksternal dipicu melalui _endpoint_ HTTP internal (`POST /internal/v1/ingestion/sync-external`) dengan kunci _upsert_ `(region_code, fiscal_year, sp2d_number)` agar tidak menduplikasi data manual daerah.
+- **Apa itu:** Layanan gerbang unggah berkas anggaran/belanja berformat **CSV**, ekstraksi data menjadi **raw JSON** di _storage_ dengan status `STAGING`, peninjauan dan persetujuan Admin (`APPROVED`), serta sinkronisasi permanen terjadwal pada pukul `00.00 WIB`.
+- **Untuk apa:** Memastikan seluruh data unggahan CSV dari Admin wilayah melewati tahap verifikasi _staging_ berbasis _raw JSON_ terlebih dahulu, sehingga hanya data yang telah disetujui (`APPROVED`) yang dimasukkan secara permanen ke tabel produksi utama pada jadwal harian.
+- **Bagaimana cara kerjanya:**
+
+1. **Unggah & Ekstraksi ke Staging (`http-upload-ingestion-file`):** Admin mengunggah berkas CSV; layanan menyimpan berkas CSV mentah ke _object storage_, mencatat entri pada `ingestion_jobs`, mengekstrak isi CSV menjadi berkas **raw JSON** yang disimpan kembali ke _object storage_, lalu memperbarui status _job_ menjadi **`STAGING`**.
+2. **Daftar & Inspeksi Detail Staging (`http-list-ingestion-jobs` & `http-get-ingestion-job-detail`):** Admin memantau daftar antrean _job_ pada wilayahnya dan membuka detail _job_ untuk meninjau isi **raw JSON** hasil ekstraksi yang tersimpan di _storage_, kemudian memperbarui status _job_ menjadi **`APPROVED`** (atau `REJECTED`).
+3. **Sinkronisasi Permanen Terjadwal Pukul 00.00 (`http-sync-ingestion-data`):** Sebuah _automation / cron scheduler_ berjalan setiap hari pada pukul **`00.00 WIB`** dan memanggil `http-sync-ingestion-data` untuk membaca seluruh `ingestion_jobs` berstatus **`APPROVED`**, mengambil **raw JSON** terverifikasi dari _storage_, melakukan _insert_ permanen yang idempoten (mengunci `(region_code, fiscal_year, sp2d_number)` serta menjalankan kalkulasi _Price Reality Check_) ke tabel produksi (`budgets`, `receipts` berstatus `PUBLISHED`, dan `receipt_items`), memperbarui status _job_ menjadi **`SYNCED`**, dan mengirimkan log ke `audit-service`.
 
 #### Daftar HTTP Endpoint (`ingestion-service`)
 
-| Method | Endpoint Path                          | Hak Akses        | Deskripsi & Cara Kerja                                                                                                                                                                                            |
-| ------ | -------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST` | `/api/v1/admin/ingestion/upload`       | Admin (Scoped)   | Menerima berkas CSV/XLSX/PDF, menyimpannya ke penyimpanan berkas, membuat record `ingestion_jobs`, mengekstrak item ke status `STAGING`, dan memperbarui progres _job_.                                           |
-| `GET`  | `/api/v1/admin/ingestion/jobs`         | Admin (Scoped)   | Menampilkan daftar riwayat unggahan berkas dan status pemrosesannya pada wilayah Admin.                                                                                                                           |
-| `GET`  | `/api/v1/admin/ingestion/jobs/:id`     | Admin (Scoped)   | Mengecek progres detail pekerjaan ekstraksi (`QUEUED`, `PROCESSING`, `WAITING_REVIEW`, `COMPLETED`, `FAILED`) beserta pesan galat jika ada.                                                                       |
-| `POST` | `/internal/v1/ingestion/sync-external` | Internal / Admin | Menarik data pagu dan realisasi dari API terbuka SIKD/DJPK Kemenkeu & LKPP, lalu melakukan _upsert_ rekonsiliasi berdasarkan kunci `(region_code, fiscal_year, sp2d_number)` dan mengirim log ke `audit-service`. |
+| Method  | Endpoint Path                             | Hak Akses             | Deskripsi & Cara Kerja                                                                                                                                                                                                                                                                        |
+| ------- | ----------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST`  | `/api/v1/admin/ingestion/upload`          | Admin (Scoped)        | **`http-upload-ingestion-file`** — Menerima berkas **CSV**, menyimpannya ke _storage_, membuat record `ingestion_jobs`, mengekstrak data menjadi **raw JSON** yang disimpan kembali ke _storage_, dan memperbarui status _job_ menjadi `STAGING`.                                             |
+| `GET`   | `/api/v1/admin/ingestion/jobs`            | Admin (Scoped)        | **`http-list-ingestion-jobs`** — Menampilkan daftar riwayat dan antrean pekerjaan _ingestion_ pada yurisdiksi Admin beserta status terkininya (`PROCESSING`, `STAGING`, `APPROVED`, `REJECTED`, `SYNCED`, `FAILED`).                                                                          |
+| `GET`   | `/api/v1/admin/ingestion/jobs/:id`        | Admin (Scoped)        | **`http-get-ingestion-job-detail`** — Mengambil detail status _ingestion job_ beserta isi **raw JSON** hasil ekstraksi yang tersimpan di _storage_ untuk ditinjau oleh Admin.                                                                                                                 |
+| `PATCH` | `/api/v1/admin/ingestion/jobs/:id/status` | Admin (Scoped)        | Menyimpan pembaruan hasil tinjauan Admin pada berkas **raw JSON** di _storage_ (jika ada penyesuaian) dan memperbarui status _job_ dari `STAGING` menjadi `APPROVED` atau `REJECTED`, lalu mengirim log ke `audit-service`.                                                                   |
+| `POST`  | `/internal/v1/ingestion/sync-data`        | Internal (Cron 00.00) | **`http-sync-ingestion-data`** — Berjalan terjadwal pada pukul `00.00 WIB` untuk membaca _job_ berstatus `APPROVED`, mengambil **raw JSON** dari _storage_, melakukan _insert_ permanen secara idempoten ke database utama, memperbarui status `SYNCED`, dan mengirim log ke `audit-service`. |
 
 ---
 
@@ -269,7 +275,3 @@ flowchart TD
 
 > **Catatan Fitur \*"Uangmu Jadi Apa?" (Personal Tax Impact Simulator - V2)\_:**
 > Kalkulator estimasi pajak pribadi (PPh 21 & PPN) dijalankan **100% di sisi browser (Client-Side)** demi menjaga privasi penghasilan warga sesuai UU PDP. Frontend cukup memanggil `GET /api/v1/receipts?region_code=...` pada `receipt-service` untuk memetakan nominal pajak hasil perhitungan lokal ke item Nota Kas nyata.
-
-```
-
-```
