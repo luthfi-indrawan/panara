@@ -3,7 +3,7 @@
 | Metadata Dokumen      | Keterangan                                                                                       |
 | --------------------- | ------------------------------------------------------------------------------------------------ |
 | **Versi Dokumen**     | `v1.1.0-http-only`                                                                               |
-| **Base URL (Local)**  | `http://localhost:8080/api/v1`                                                                   |
+| **Base URL (Local)**  | `https://panara-backend-plum.vercel.app/api/v1`                                                  |
 | **Protokol & Format** | HTTP / REST JSON (`Content-Type: application/json; charset=utf-8`)                               |
 | **Konvensi Penamaan** | `snake_case` untuk seluruh _field_ JSON dan parameter kueri; komunikasi sinkron via HTTP Service |
 | **Arsitektur**        | HTTP-Only Services (tanpa GCP Pub/Sub, Cloud Scheduler, atau Cloud Storage)                      |
