@@ -46,8 +46,13 @@ func main() {
 	h := handler.New(controllers, cfg)
 	engine := router.New(h, jwtManager, controllers)
 
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = cfg.AppPort
+	}
+
 	server := &http.Server{
-		Addr:              ":" + cfg.AppPort,
+		Addr:              ":" + port,
 		Handler:           engine,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -56,7 +61,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("PANARA API listening on :%s", cfg.AppPort)
+		log.Printf("PANARA API listening on :%s", port)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("HTTP server: %v", err)
 		}

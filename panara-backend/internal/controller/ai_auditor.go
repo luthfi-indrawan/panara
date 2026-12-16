@@ -100,6 +100,7 @@ func (s *Controllers) beginAIReadTx(ctx context.Context) (pgx.Tx, error) {
 }
 
 // 10.1 http-forensic-check-and-publish-news: POST /internal/v1/ai/forensic/check-and-publish-news
+// 10.1 http-forensic-check-and-publish-news: POST /internal/v1/ai/forensic/check-and-publish-news
 func (s *Controllers) forensicCheckAndPublishNews(ctx context.Context, in Input) (Result, error) {
 	receiptID, err := parseUUID(str(in.Body, "receipt_id"))
 	if err != nil {
@@ -110,13 +111,13 @@ func (s *Controllers) forensicCheckAndPublishNews(ctx context.Context, in Input)
 	// 1. PostgreSQL Advisory Lock berbasis receipt_id untuk mencegah pemrosesan ganda simultan
 	lockTx, err := s.DB.Begin(ctx)
 	if err != nil {
-		return Result{}, err
+		return Result{}, fail(500, "Gagal memulai transaksi lock", "LOCK_TX_BEGIN_ERROR: "+err.Error())
 	}
 	defer lockTx.Rollback(ctx)
 
 	var locked bool
 	if err := lockTx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext($1))`, receiptID.String()).Scan(&locked); err != nil {
-		return Result{}, err
+		return Result{}, fail(500, "Gagal mengambil advisory lock", "ADVISORY_LOCK_ERROR: "+err.Error())
 	}
 	if !locked {
 		return Result{
@@ -201,7 +202,7 @@ func (s *Controllers) forensicCheckAndPublishNews(ctx context.Context, in Input)
 		cleanTitle, slug, cleanSummary, cleanContent,
 	).Scan(&newsID, &publishedAt)
 	if err != nil {
-		return Result{}, err
+		return Result{}, fail(500, "Gagal menyimpan berita investigasi", "NEWS_INSERT_ERROR: "+err.Error())
 	}
 
 	if _, err := lockTx.Exec(ctx, `
@@ -210,7 +211,7 @@ func (s *Controllers) forensicCheckAndPublishNews(ctx context.Context, in Input)
 		ON CONFLICT (news_id, receipt_id) DO NOTHING`,
 		newsID, receipt.ID,
 	); err != nil {
-		return Result{}, err
+		return Result{}, fail(500, "Gagal menautkan berita dengan Nota Kas", "NEWS_RECEIPT_INSERT_ERROR: "+err.Error())
 	}
 
 	diffBytes, _ := json.Marshal(map[string]any{
@@ -222,20 +223,22 @@ func (s *Controllers) forensicCheckAndPublishNews(ctx context.Context, in Input)
 			"trigger_source":    "AI_FORENSIC_AUDITOR",
 		},
 	})
-	var ipVal any
-	if strings.TrimSpace(in.IP) != "" {
-		ipVal = strings.TrimSpace(in.IP)
+
+	ipStr := strings.TrimSpace(in.IP)
+	if idx := strings.Index(ipStr, ","); idx != -1 {
+		ipStr = strings.TrimSpace(ipStr[:idx])
 	}
+
 	if _, err := lockTx.Exec(ctx, `
 		INSERT INTO audit_logs (admin_id, region_code, action, entity_type, entity_id, diff_payload, ip_address, user_agent)
-		VALUES ($1, $2, 'PUBLISH', 'NEWS', $3, $4, $5::inet, $6)`,
-		authorAdminID, receipt.RegionCode, newsID, diffBytes, ipVal, in.UserAgent,
+		VALUES ($1, $2, 'PUBLISH', 'NEWS', $3, $4::jsonb, NULLIF($5, '')::inet, NULLIF($6, ''))`,
+		authorAdminID, receipt.RegionCode, newsID, string(diffBytes), ipStr, strings.TrimSpace(in.UserAgent),
 	); err != nil {
-		return Result{}, err
+		return Result{}, fail(500, "Gagal menyimpan log audit", "AUDIT_LOG_INSERT_ERROR: "+err.Error())
 	}
 
 	if err := lockTx.Commit(ctx); err != nil {
-		return Result{}, err
+		return Result{}, fail(500, "Gagal menyelesaikan transaksi database", "TX_COMMIT_ERROR: "+err.Error())
 	}
 
 	return Result{
@@ -1073,7 +1076,7 @@ func (s *Controllers) callLLMWithTools(ctx context.Context, systemPrompt, userPr
 			model = strings.TrimSpace(os.Getenv("LLM_MODEL"))
 		}
 		if model == "" {
-			model = "gemini-2.5-flash"
+			model = "gemini-3.5-flash-lite"
 		}
 		return s.callGeminiWithTools(ctx, apiKey, model, systemPrompt, userPrompt, tools)
 
@@ -1109,7 +1112,7 @@ func (s *Controllers) callGeminiWithTools(
 	tools []llmToolSpec,
 ) (string, error) {
 	endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := &http.Client{Timeout: 55 * time.Second}
 
 	contents := []map[string]any{
 		{
@@ -1136,19 +1139,22 @@ func (s *Controllers) callGeminiWithTools(
 	}
 
 	for step := 0; step < aiMaxToolCallSteps; step++ {
+		genCfg := map[string]any{
+			"temperature": 0.2,
+		}
+		if len(geminiTools) == 0 {
+			genCfg["responseMimeType"] = "application/json"
+		}
+
 		reqPayload := map[string]any{
 			"systemInstruction": map[string]any{
 				"parts": []map[string]any{{"text": systemPrompt}},
 			},
-			"contents": contents,
-			"generationConfig": map[string]any{
-				"temperature": 0.2,
-			},
+			"contents":         contents,
+			"generationConfig": genCfg,
 		}
 		if len(geminiTools) > 0 {
 			reqPayload["tools"] = geminiTools
-		} else {
-			reqPayload["generationConfig"].(map[string]any)["responseMimeType"] = "application/json"
 		}
 
 		bodyBytes, _ := json.Marshal(reqPayload)
@@ -1242,7 +1248,7 @@ func (s *Controllers) callOpenAICompatibleWithTools(
 	tools []llmToolSpec,
 ) (string, error) {
 	endpoint := baseURL + "/chat/completions"
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := &http.Client{Timeout: 55 * time.Second}
 
 	messages := []map[string]any{
 		{"role": "system", "content": systemPrompt},
