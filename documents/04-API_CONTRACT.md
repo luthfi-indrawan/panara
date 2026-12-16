@@ -3794,219 +3794,133 @@ Layanan HTTP pencatat rekam jejak audit permanen (_immutable audit trail_) untuk
 
 ## 10. Domain 10: `ai-auditor-service` (Fase 2 / V2)
 
-Layanan HTTP REST & Server-Sent Events (SSE) asisten **AI Forensic Auditor** berbasis arsitektur **Pure Tool-Calling** dan **RAG** yang beroperasi secara ketat menggunakan kredensial database terpisah **`PANARA_ai_ro`** (_Strict READ-ONLY_, tanpa hak akses ke tabel `users`, `admins`, `refresh_tokens`, dan `audit_logs`)[cite: 1, 2].
+Layanan HTTP REST untuk **AI Forensic Auditor & Automated Civic Newsroom** berbasis arsitektur **Pure Tool-Calling** yang beroperasi tanpa Redis dan menggunakan kredensial database terpisah **`PANARA_ai_ro`** (_Strict READ-ONLY_, tanpa hak akses ke tabel `users`, `admins`, `refresh_tokens`, `ingestion_jobs`, `feedback_votes`, dan `audit_logs`).
 
-### 10.1 `sse-ai-forensic-chat`
+### 10.1 `http-forensic-check-and-publish-news`
 
-- **name:** `sse-ai-forensic-chat`
-- **endpoint:** `/api/v1/ai/chat`
+- **name:** `http-forensic-check-and-publish-news`
+- **endpoint:** `/internal/v1/ai/forensic/check-and-publish-news`
 - **method:** `POST`
-- **bearer:** `true` (`User` — `role == "USER"`, dilindungi Kuota Harian Redis & Pertahanan Prompt Injection)
+- **bearer:** `true` (`Internal Service / PostgreSQL pg_net Trigger` — `Authorization: Bearer <internal_service_token>`)
 - **description:**
-  - **Apa & Tujuan:** Memproses pertanyaan bahasa alami warga mengenai rincian belanja pemerintah, membandingkan realisasi anggaran antar-daerah secara akurat melalui pemanggilan fungsi terparameterisasi (_Pure Tool-Calling_, bukan _raw SQL generation_), serta menerjemahkan istilah teknis birokrasi (SILPA, DAK, SP2D, dll.) dengan jawaban yang dialirkan bertahap via **Server-Sent Events (SSE)**.
+  - **Apa & Tujuan:** Menerima pemicu asinkron dari **PostgreSQL Trigger** melalui ekstensi **`pg_net`** ketika transaksi Nota Kas dipublikasikan, lalu **memeriksa apakah terdapat anomali** pada Nota Kas tersebut. Apabila **tidak ada anomali**, proses berhenti; apabila **terdeteksi anomali**, agen AI menghimpun fakta terverifikasi via _Pure Tool-Calling_ dan **langsung membuat serta memublikasikan artikel Civic News (`status = 'PUBLISHED'`) tanpa melalui proses draf**.
   - **Sumber Data:**
-    - Redis: `quota:ai_chat:{user_id}:{YYYY-MM-DD}` (batas kuota harian: 25 permintaan per warga per hari) dan `ratelimit:ai_chat:{user_id}` (maksimal 5 permintaan per menit).
-    - PostgreSQL via role **`PANARA_ai_ro`** (_Read-Only_, `statement_timeout = 5000ms`): mengakses `regions`, `budgets`, `mv_macro_budget_summary`, `receipts` (`status = 'PUBLISHED'`), `receipt_items`, `news` (`status = 'PUBLISHED'`), `clarifications`, dan `feedbacks` (tanpa kolom `user_id`).
-    - Eksternal: External LLM Provider SDK (dengan definisi _tools_ terparameterisasi).
+    - PostgreSQL Advisory Lock: `pg_try_advisory_xact_lock` berbasis `receipt_id` untuk mencegah pemrosesan ganda secara bersamaan (tanpa Redis).
+    - PostgreSQL via role **`PANARA_ai_ro`** (_Strict Read-Only_, `statement_timeout = 5000ms`): mengakses `receipts`, `receipt_items`, `regions`, `clarifications`, `news`, dan `news_receipts`.
+    - Eksternal: External LLM Provider SDK (dengan _tools_ pembacaan fakta terparameterisasi).
+    - Internal HTTP Service (`news-service` & `audit-service`): langsung membuat berita dengan `status = 'PUBLISHED'`, menautkan relasi pada `news_receipts`, dan mencatat audit log.
   - **Algoritma & Alur Eksekusi:**
-    1. Validasi klaim JWT `role == "USER"` dan pastikan `users.is_banned == FALSE`.
-    2. **Kontrol Biaya & Kuota Harian:** Periksa Redis `quota:ai_chat:{user_id}:{today}`. Jika sudah mencapai batas harian (25 _requests_), tolak segera sebelum memanggil LLM dengan HTTP `429 Too Many Requests`.
-    3. **Pertahanan Prompt Injection & Sanitasi:**
-       - Validasi panjang `message` (`3..1000` karakter) dan `conversation_history` (maksimal 6 giliran terakhir).
-       - Terapkan pemisahan _system prompt_ dan _user message_ dengan pembatas struktural (`<user_query>...</user_query>`), serta deteksi pola _jailbreak_ (seperti upaya meminta _system prompt_, kredensial database, atau akses tabel terlarang).
-    4. **Siklus Eksekusi Pure Tool-Calling:**
-       - Buka koneksi respons `Content-Type: text/event-stream; charset=utf-8` (`Cache-Control: no-cache`, `Connection: keep-alive`).
-       - Kirim event status `event: tool_call` saat LLM memanggil _tool_ backend terparameterisasi (misal: `get_region_budget_summary`, `search_receipt_items`, `get_high_deviation_items`, atau `explain_bureaucracy_term`).
-       - Setiap _tool_ mengeksekusi kueri SQL terparameterisasi melalui pool koneksi `PANARA_ai_ro` (timeout 5 detik) dan hanya mengambil baris dengan `status = 'PUBLISHED'`.
-       - Alirkan token jawaban akhir dari LLM ke klien melalui event `event: token`, diikuti `event: citations` (daftar ID Nota Kas yang dirujuk agar frontend bisa menampilkan kartu tautan langsung), dan tutup aliran dengan `event: done`.
-    5. Inkremen penghitung kuota harian pengguna di Redis[cite: 2].
+    1. Validasi token kredensial layanan internal (`INTERNAL_SERVICE_TOKEN`) yang dikirim oleh PostgreSQL `pg_net` serta validasi format UUID `receipt_id` pada payload.
+    2. **Pencegahan Duplikasi & Concurrency Control (PostgreSQL Native):**
+       - Jalankan `SELECT pg_try_advisory_xact_lock(hashtext($1))` untuk `receipt_id` terkait agar pemicu simultan tidak berjalan tumpang tindih.
+       - Periksa tabel `news_receipts` via `PANARA_ai_ro`: jika `receipt_id` tersebut sudah tertaut dengan artikel berita apa pun, hentikan proses secara idempoten dan kembalikan `200 OK` (`anomaly_detected: true`, `news_created: false`, `reason: "NEWS_ALREADY_EXISTS"`).
+    3. **Pengecekan Anomali pada Nota Kas (via `PANARA_ai_ro`):**
+       - Ambil data `receipts` (`status = 'PUBLISHED'`) beserta seluruh `receipt_items` milik Nota Kas tersebut. Jika Nota Kas tidak ditemukan atau bukan berstatus `PUBLISHED`, kembalikan `404 Not Found`.
+       - Evaluasi apakah terdapat minimal satu item dengan `flag_status = 'HIGH_DEVIATION'` (deviasi harga $> 25\%$ di atas patokan zona) atau indikasi pemecahan paket pengadaan (_split procurement_ pada `opd_name` dan `vendor_npwp_hash` yang sama dalam rentang $\le 14$ hari).
+       - **Jika Tidak Ada Anomali:** Hentikan alur tanpa memanggil LLM dan kembalikan `200 OK` dengan `anomaly_detected: false` dan `news_created: false`.
+    4. **Investigasi Fakta via Pure Tool-Calling (Jika Terdeteksi Anomali):**
+       - Agen AI memanggil _tool_ pembacaan terparameterisasi melalui `PANARA_ai_ro`:
+         - `get_receipt_detail(receipt_id)`: mengambil judul paket, nomor SP2D, kode RUP, nama OPD, nama vendor, tanggal transaksi, serta rincian item anomali (`unit_price`, `benchmark_price`, `deviation_pct`).
+         - `get_kbki_price_history(kbki_code, region_code)`: mengambil pembanding harga pengadaan sejenis pada kode KBKI terkait.
+    5. **Langsung Membuat & Memublikasikan Civic News (Tanpa Draf):**
+       - LLM menyusun artikel jurnalistik netral berbasis data (`title`, `summary`, dan `content` HTML ter-sanitasi) yang memaparkan fakta angka deviasi harga, nomor SP2D, OPD pelaksana, serta tautan ke `receipt_id`.
+       - Layanan langsung mengirim permintaan pembuatan berita berstatus **`PUBLISHED`** (`published_at = NOW()`, tanpa status `DRAFT`) melalui jalur internal `news-service` (menyelesaikan kolom wajib `author_admin_id` dari Admin aktif wilayah `region_code` terkait atau _fallback_ Admin Pusat `00` sesuai skema tabel `news`), menautkan `(news_id, receipt_id)` di `news_receipts`, dan mencatat jejak ke `POST /internal/v1/audit-logs`.
+    6. Kembalikan status `201 Created` beserta detail artikel berita yang langsung tayang.
 
 - **request:**
   - **Headers:**
     ```http
-    Authorization: Bearer <user_access_token>
+    Authorization: Bearer <internal_service_token>
     Content-Type: application/json
-    Accept: text/event-stream
-    ```
-  - **Body:**
-    ```json
-    {
-      "message": "Bandingkan belanja pengadaan laptop di Kota Bekasi tahun 2026 dengan standar harga zonanya, dan jelaskan apa maksud dari nomor SP2D-LS!",
-      "context": {
-        "region_code": "32.75",
-        "fiscal_year": 2026
-      },
-      "conversation_history": [
-        {
-          "role": "user",
-          "content": "Halo, saya ingin mengecek belanja kesehatan di Kota Bekasi."
-        },
-        {
-          "role": "assistant",
-          "content": "Halo! Pada tahun anggaran 2026 siklus Murni, Pemerintah Kota Bekasi mengalokasikan Rp 980 miliar untuk Urusan Kesehatan dengan serapan 72,45%. Item atau pengadaan spesifik mana yang ingin Anda telusuri?"
-        }
-      ]
-    }
-    ```
-
-- **response:**
-  - **Success (`200 OK` — `Content-Type: text/event-stream`):**
-
-    ```text
-    event: tool_call
-    data: {"tool_name":"search_receipt_items","status":"executing","summary":"Mencari rincian pengadaan laptop di Pemerintah Kota Bekasi (32.75) tahun 2026..."}
-
-    event: token
-    data: {"delta":"Berdasarkan data Nota Kas terverifikasi pada **Dinas Kesehatan Kota Bekasi** tahun 2026, "}
-
-    event: token
-    data: {"delta":"terdapat pengadaan **15 unit Laptop Kerja Administrasi Puskesmas** dengan harga satuan **Rp 22.000.000** (deviasi **+35,80%** dari standar zona Rp 16.200.000). "}
-
-    event: token
-    data: {"delta":"Namun, instansi telah menerbitkan klarifikasi resmi bahwa harga tersebut mencakup lisensi enterprise dan garansi 36 bulan.\n\nSementara itu, **SP2D-LS** adalah singkatan dari *Surat Perintah Pencairan Dana Langsung*, yaitu dokumen pencairan anggaran yang dibayarkan langsung dari kas daerah ke rekening pihak penyedia/vendor setelah barang diterima."}
-
-    event: citations
-    data: {"receipt_ids":["c7d8e9f0-1234-4567-89ab-cdef01234567"],"remaining_daily_quota":24}
-
-    event: done
-    data: {"code":200,"message":"Respons selesai dialirkan"}
-    ```
-
-  - **Error (`429 Too Many Requests` — Kuota Harian Habis, mengembalikan Standard Error Envelope JSON):**
-    ```json
-    {
-      "code": 429,
-      "message": "Batas kuota harian AI tercapai",
-      "error": "DAILY_AI_QUOTA_EXCEEDED: Kuota harian interaksi AI Forensic Auditor Anda (25 pertanyaan/hari) telah habis. Silakan coba kembali besok"
-    }
-    ```
-
----
-
-### 10.2 `http-get-ai-anomaly-summary`
-
-- **name:** `http-get-ai-anomaly-summary`
-- **endpoint:** `/api/v1/ai/anomalies/summary`
-- **method:** `GET`
-- **bearer:** `true` (`User` — `role == "USER"`)
-- **description:**
-  - **Apa & Tujuan:** Menghasilkan ringkasan audit proaktif (_Proactive Anomaly Hunter_) pada suatu wilayah dan tahun anggaran tertentu, mencakup 3 indikator utama: (1) item belanja dengan deviasi harga tertinggi yang belum diklarifikasi, (2) indikasi pemecahan paket pengadaan (_split procurement_) pada vendor (`vendor_npwp_hash`) dan OPD yang sama dalam rentang waktu berdekatan, serta (3) sektor dengan rasio serapan anggaran terendah.
-  - **Sumber Data:**
-    - Redis Cache: `ai:anomaly_summary:{region_code}:{fiscal_year}` (TTL 30 menit).
-    - PostgreSQL via role **`PANARA_ai_ro`**: `mv_macro_budget_summary`, `budgets`, `receipts` (`vendor_npwp_hash`, `opd_name`, `transaction_date`, `total_amount`), dan `receipt_items` (`flag_status = 'HIGH_DEVIATION'`).
-  - **Algoritma & Alur Eksekusi:**
-    1. Validasi parameter wajib `region_code` dan `fiscal_year`.
-    2. Periksa Redis `ai:anomaly_summary:{region_code}:{fiscal_year}`. Jika _hit_, langsung kembalikan respons ter-cache.
-    3. **Analisis Deterministik SQL (via `PANARA_ai_ro`):**
-       - **Deteksi Split Procurement:** Jalankan kueri _window function_ pada tabel `receipts` untuk menemukan pasangan/kelompok transaksi pada `region_code`, `fiscal_year`, `opd_name`, dan `vendor_npwp_hash` yang sama dalam rentang $\le 14$ hari dengan nilai masing-masing tepat di bawah ambang batas penunjukan langsung (Rp 200 juta), namun total gabungannya melebihi Rp 200 juta.
-       - **Top Price Deviations:** Ambil 5 item teratas dengan `flag_status = 'HIGH_DEVIATION'` dan `deviation_pct DESC`.
-       - **Low Absorption Sectors:** Ambil 3 sektor dengan `absorption_rate ASC` yang memiliki `allocated_amount > 0`.
-    4. Susun narasi ringkasan eksekutif yang objektif berbasis temuan kuantitatif di atas, simpan ke Redis selama 30 menit, dan kembalikan di dalam `result`[cite: 2].
-
-- **request:**
-  - **Headers:**
-    ```http
-    Authorization: Bearer <user_access_token>
-    ```
-  - **Query Parameters:**
-    - `region_code` (`string`, wajib): Kode wilayah Kemendagri (contoh: `32.75`).
-    - `fiscal_year` (`integer`, wajib): Tahun anggaran (contoh: `2026`)[cite: 2].
-
-- **response:**
-  - **Success (`200 OK`):**
-
-    ```json
-    {
-      "code": 200,
-      "message": "Ringkasan audit proaktif wilayah berhasil dihasilkan",
-      "result": {
-        "region_code": "32.75",
-        "region_name": "Pemerintah Kota Bekasi",
-        "fiscal_year": 2026,
-        "executive_summary": "Ditemukan 2 temuan prioritas pengawasan pada APBD Kota Bekasi TA 2026: 1 kelompok transaksi berindikasi pemecahan paket pengadaan senilai total Rp 540 juta dan 1 item belanja dengan deviasi harga +35,80% yang belum diklarifikasi.",
-        "findings": {
-          "top_price_deviations": [
-            {
-              "receipt_id": "c7d8e9f0-1234-4567-89ab-cdef01234567",
-              "item_name": "Laptop Kerja Administrasi Puskesmas",
-              "unit_price": "22000000.00",
-              "benchmark_price": "16200000.00",
-              "deviation_pct": "35.80"
-            }
-          ],
-          "suspected_split_procurements": [
-            {
-              "opd_name": "Dinas Pekerjaan Umum Kota Bekasi",
-              "vendor_name": "CV Maju Jaya Konstruksi",
-              "transaction_count": 3,
-              "window_days": 9,
-              "combined_amount": "540000000.00",
-              "receipt_ids": [
-                "1111aaaa-2222-4333-8444-555566667777",
-                "2222bbbb-3333-4444-8555-666677778888",
-                "3333cccc-4444-4555-8666-777788889999"
-              ]
-            }
-          ],
-          "lowest_absorption_sectors": [
-            {
-              "sector_code": "2.15",
-              "sector_name": "Urusan Pemerintahan Bidang Perhubungan",
-              "allocated_amount": "320000000000.00",
-              "spent_amount": "96000000000.00",
-              "absorption_rate": "30.00"
-            }
-          ]
-        },
-        "generated_at": "2026-12-04T22:45:00+07:00"
-      }
-    }
-    ```
-
-  - **Error (`422 Unprocessable Entity` — Parameter Wajib Tidak Lengkap):**
-    ```json
-    {
-      "code": 422,
-      "message": "Parameter ringkasan anomali tidak valid",
-      "error": "VALIDATION_ERROR (region_code): Parameter region_code wajib diisi"
-    }
-    ```
-
----
-
-### 10.3 `http-generate-ai-draft-report`
-
-- **name:** `http-generate-ai-draft-report`
-- **endpoint:** `/api/v1/ai/draft-report`
-- **method:** `POST`
-- **bearer:** `true` (`User` — `role == "USER"`, mengonsumsi 1 kuota harian AI)
-- **description:**
-  - **Apa & Tujuan:** Menyusun draf surat formal **Permohonan Informasi Publik (PPID)** berdasarkan UU No. 14 Tahun 2008 tentang Keterbukaan Informasi Publik (UU KIP) atau draf laporan pengaduan masyarakat (**SP4N-LAPOR!**) secara otomatis berdasarkan fakta kuantitatif dari satu atau beberapa transaksi **Nota Kas** yang terindikasi kejanggalan.
-  - **Sumber Data:**
-    - Redis: `quota:ai_chat:{user_id}:{YYYY-MM-DD}`.
-    - PostgreSQL via role **`PANARA_ai_ro`**: `receipts` (`status = 'PUBLISHED'`), `receipt_items`, `regions`, dan `clarifications` (memeriksa apakah instansi sudah memberikan klarifikasi atau melewati batas waktu SLA 7 hari kerja).
-    - Eksternal: External LLM API (dengan struktur keluaran terformat).
-  - **Algoritma & Alur Eksekusi:**
-    1. Validasi payload: `receipt_id` (UUID wajib), `report_channel` (`PPID_REQUEST` | `SP4N_LAPOR`), dan `additional_concern` (string opsional maksimal 500 karakter, di-sanitasi dari _prompt injection_).
-    2. Periksa kuota harian AI pengguna di Redis.
-    3. Ambil fakta hukum & transaksi lengkap dari database via role `PANARA_ai_ro`: nama instansi (`regions.name`), nama OPD (`opd_name`), nomor SP2D, kode RUP, tanggal transaksi, nama rekanan, rincian item berdeviasi tinggi (`deviation_pct`), serta status keberadaan klarifikasi resmi (`clarifications`). Jika Nota Kas tidak ditemukan, kembalikan `404 Not Found`.
-    4. Rakit _prompt_ terstruktur berisi fakta terverifikasi tersebut dan instruksikan LLM untuk menyusun draf surat resmi berbahasa Indonesia baku sesuai format kanal yang dipilih (`PPID_REQUEST` merujuk Pasal 4 & Pasal 22 UU No. 14/2008; `SP4N_LAPOR` berisi kronologi fakta, dasar indikasi deviasi harga, dan poin permintaan tindak lanjut inspektorat), dengan menyisakan _placeholder_ `[Nama Lengkap Pemohon]`, `[NIK]`, dan `[Alamat Lengkap]` agar warga mengisinya secara mandiri di perangkat lokalnya (kepatuhan UU PDP).
-    5. Kembalikan draf dokumen terstruktur beserta daftar fakta rujukan di dalam `result`[cite: 2].
-
-- **request:**
-  - **Headers:**
-    ```http
-    Authorization: Bearer <user_access_token>
-    Content-Type: application/json
+    X-Trigger-Source: postgres-pg-net
     ```
   - **Body:**
     ```json
     {
       "receipt_id": "c7d8e9f0-1234-4567-89ab-cdef01234567",
-      "report_channel": "PPID_REQUEST",
-      "additional_concern": "Memohon salinan dokumen Kerangka Acuan Kerja (KAK) dan rincian spesifikasi teknis kontrak e-Katalog."
+      "region_code": "32.75"
     }
     ```
+
+- **response:**
+  - **Success (`201 Created` — Terdeteksi Anomali & News Langsung Dibuat):**
+
+    ```json
+    {
+      "code": 201,
+      "message": "Anomali terdeteksi dan artikel Civic News berhasil langsung dipublikasikan",
+      "result": {
+        "receipt_id": "c7d8e9f0-1234-4567-89ab-cdef01234567",
+        "anomaly_detected": true,
+        "news_created": true,
+        "news": {
+          "id": "55667788-99aa-4bbb-8ccc-ddddeeeeffff",
+          "region_code": "32.75",
+          "fiscal_year": 2026,
+          "title": "Deteksi Awal Harga: Pengadaan Laptop Puskesmas Dinas Kesehatan Kota Bekasi Tercatat +35,80% di Atas Patokan Zona",
+          "slug": "deteksi-awal-harga-pengadaan-laptop-puskesmas-bekasi-2026-c7d8e9",
+          "status": "PUBLISHED",
+          "linked_receipt_id": "c7d8e9f0-1234-4567-89ab-cdef01234567",
+          "published_at": "2026-12-16T10:30:04+07:00"
+        }
+      }
+    }
+    ```
+
+  - **Success (`200 OK` — Tidak Ada Anomali / Sudah Pernah Dibuatkan Berita):**
+
+    ```json
+    {
+      "code": 200,
+      "message": "Pemeriksaan selesai: tidak ditemukan anomali baru yang memerlukan pembuatan berita",
+      "result": {
+        "receipt_id": "c7d8e9f0-1234-4567-89ab-cdef01234567",
+        "anomaly_detected": false,
+        "news_created": false,
+        "reason": "NO_ANOMALY_DETECTED"
+      }
+    }
+    ```
+
+  - **Error (`401 Unauthorized` — Token Layanan Internal Tidak Valid):**
+    ```json
+    {
+      "code": 401,
+      "message": "Akses webhook internal ditolak",
+      "error": "INVALID_INTERNAL_TOKEN: Kredensial layanan internal tidak valid"
+    }
+    ```
+
+---
+
+### 10.2 `http-get-receipt-layman-summary`
+
+- **name:** `http-get-receipt-layman-summary`
+- **endpoint:** `/api/v1/ai/receipts/:id/summary`
+- **method:** `GET`
+- **bearer:** `false` (Public Endpoint — Diakses langsung saat warga membuka halaman Detail Nota Kas)
+- **description:**
+  - **Apa & Tujuan:** Menyajikan rangkuman isi transaksi **Nota Kas** secara kontekstual pada halaman **Detail Nota Kas** dalam bahasa sehari-hari yang sangat ramah untuk orang awam—menjelaskan siapa yang membelanjakan anggaran, apa saja yang dibeli, apakah harganya wajar dibandingkan standar zona wilayah, serta menerjemahkan istilah teknis birokrasi (SP2D, RUP, KBKI, dll.) agar mudah dipahami masyarakat umum.
+  - **Sumber Data:**
+    - In-Memory Process Cache (Go `sync.Map` / LRU lokal ber-TTL 30 menit, tanpa Redis) untuk menghemat pemanggilan LLM apabila Nota Kas yang sama dibuka berulang kali.
+    - PostgreSQL via role **`PANARA_ai_ro`** (_Strict Read-Only_, `statement_timeout = 5000ms`): mengakses `receipts` (`status = 'PUBLISHED'`), `receipt_items`, `regions` (`name`, `ikk_index`), `budgets` (`sector_name`), dan `clarifications` (`is_verified = TRUE`).
+    - Eksternal: External LLM Provider SDK (dengan skema keluaran JSON terstruktur).
+  - **Algoritma & Alur Eksekusi:**
+    1. Validasi format UUID pada parameter path `:id` (`receipt_id`).
+    2. Periksa _in-memory cache_ lokal pada aplikasi Go berdasarkan kunci `{receipt_id}:{updated_at}`; jika tersedia dan belum kedaluwarsa, kembalikan langsung dalam `< 10 ms`.
+    3. Jika belum tersedia di memori, ambil data lengkap Nota Kas (`status = 'PUBLISHED'`), nama wilayah & `ikk_index` (`regions`), sektor anggaran (`budgets`), daftar item belanja (`receipt_items`), serta status klarifikasi resmi (`clarifications`) melalui koneksi `PANARA_ai_ro`. Jika Nota Kas tidak ditemukan atau belum berstatus `PUBLISHED`, kembalikan `404 Not Found`.
+    4. Susun konteks terstruktur dari hasil kueri tersebut dan kirimkan ke LLM eksternal dengan instruksi gaya bahasa jurnalistik populer yang hangat, objektif, bebas istilah birokrasi rumit, serta berpegang 100% pada angka dari database.
+    5. Hasilkan struktur respons ramah awam yang mencakup:
+       - `headline`: satu kalimat kesimpulan cepat yang langsung dipahami warga.
+       - `friendly_summary`: paragraf ringkasan cerita belanja yang menjelaskan siapa pembelinya, untuk keperluan apa, berapa nilainya, dan bagaimana status kewajaran harganya.
+       - `key_highlights`: poin-poin penting yang mudah dipindai (total belanja, penyedia barang/jasa, status kewajaran harga, dan status klarifikasi pemerintah).
+       - `item_explanations`: penjelasan per barang/jasa dalam bahasa sederhana beserta perbandingan harga wajar zonanya.
+       - `jargon_guide`: kamus mini istilah teknis yang muncul pada Nota Kas tersebut (misal: SP2D-LS, RUP, KBKI) dalam bahasa sehari-hari.
+    6. Simpan hasil ke _in-memory cache_ lokal dan kembalikan di dalam `result`.
+
+- **request:**
+  - **Path Parameters:**
+    - `id` (`UUID`, wajib): ID unik Nota Kas (`receipt_id`).
 
 - **response:**
   - **Success (`200 OK`):**
@@ -4014,20 +3928,50 @@ Layanan HTTP REST & Server-Sent Events (SSE) asisten **AI Forensic Auditor** ber
     ```json
     {
       "code": 200,
-      "message": "Draf surat permohonan informasi publik berhasil disusun",
+      "message": "Rangkuman Nota Kas ramah awam berhasil diambil",
       "result": {
-        "report_channel": "PPID_REQUEST",
-        "target_institution": "Pejabat Pengelola Informasi dan Dokumentasi (PPID) Pemerintah Kota Bekasi",
-        "subject": "Permohonan Informasi Publik Terkait Rincian Spesifikasi dan Kontrak Pengadaan Perangkat Komputer & Server Puskesmas (SP2D: 0412/SP2D-LS/BPKAD/2026)",
-        "draft_content": "Kepada Yth.\nPejabat Pengelola Informasi dan Dokumentasi (PPID)\nPemerintah Kota Bekasi\ndi Tempat\n\nDengan hormat,\nBerdasarkan Undang-Undang Nomor 14 Tahun 2008 tentang Keterbukaan Informasi Publik, saya yang bertanda tangan di bawah ini:\n\nNama Lengkap : [Isi Nama Lengkap Anda]\nNIK          : [Isi NIK Anda]\nAlamat       : [Isi Alamat Domisili Anda]\n\nDengan ini mengajukan permohonan informasi publik terkait realisasi belanja pada Dinas Kesehatan Kota Bekasi dengan rincian berikut:\n1. Nama Paket Pekerjaan : Pengadaan Perangkat Komputer & Server Puskesmas\n2. Nomor SP2D / RUP      : 0412/SP2D-LS/BPKAD/2026 / RUP-51289401\n3. Tanggal Transaksi     : 18 November 2026\n4. Nilai Total Transaksi : Rp 485.000.000,00\n5. Dasar Pertanyaan      : Terdapat item Laptop Kerja Administrasi Puskesmas dengan harga satuan Rp 22.000.000,00 yang tercatat memiliki deviasi +35,80% di atas harga patokan zona (Rp 16.200.000,00).\n\nAdapun dokumen informasi yang dimohonkan adalah salinan Kerangka Acuan Kerja (KAK) dan rincian spesifikasi teknis kontrak e-Katalog...",
-        "verified_facts_cited": {
-          "receipt_id": "c7d8e9f0-1234-4567-89ab-cdef01234567",
-          "sp2d_number": "0412/SP2D-LS/BPKAD/2026",
-          "rup_code": "RUP-51289401",
-          "transaction_date": "2026-11-18",
-          "total_amount": "485000000.00"
-        },
-        "privacy_notice": "Demi perlindungan data pribadi sesuai UU PDP, mohon isi bagian dalam tanda kurung siku secara mandiri sebelum mengirimkan surat."
+        "receipt_id": "c7d8e9f0-1234-4567-89ab-cdef01234567",
+        "headline": "Dinas Kesehatan Kota Bekasi membelanjakan Rp 485 juta untuk pengadaan 15 laptop dan 5 server Puskesmas.",
+        "friendly_summary": "Pada 18 November 2026, Dinas Kesehatan Kota Bekasi membayar lunas sebesar Rp 485.000.000 kepada PT Nusantara Teknologi Mandiri untuk membeli perangkat kerja komputer dan server bagi Puskesmas. Untuk 5 unit server, harganya tergolong wajar (Rp 31 juta/unit). Namun, untuk 15 unit laptop kerja tercatat Rp 22 juta/unit atau 35,80% lebih mahal dari harga patokan wilayah Kota Bekasi (Rp 16,2 juta/unit). Terkait selisih harga tersebut, Pemerintah Kota Bekasi sudah memberikan penjelasan resmi bahwa harga laptop sudah termasuk paket lisensi sistem operasi, aplikasi Puskesmas, dan garansi servis 3 tahun.",
+        "key_highlights": [
+          "Instansi Pembeli: Dinas Kesehatan Kota Bekasi (Sektor Kesehatan TA 2026)",
+          "Total Uang Dibelanjakan: Rp 485.000.000,00 (Status: Lunas)",
+          "Penyedia / Toko Rekanan: PT Nusantara Teknologi Mandiri",
+          "Catatan Harga: 1 item tercatat lebih tinggi +35,80% dari patokan zona, dan sudah ada klarifikasi resmi dari Pemkot Bekasi"
+        ],
+        "item_explanations": [
+          {
+            "item_name": "Laptop Kerja Administrasi Puskesmas",
+            "quantity_label": "15 Unit",
+            "paid_unit_price": "Rp 22.000.000",
+            "zone_benchmark_price": "Rp 16.200.000",
+            "status_badge": "Perlu Perhatian (+35,80% di atas patokan)",
+            "simple_note": "Harga satuannya Rp 5,8 juta lebih tinggi dibanding harga wajar di Kota Bekasi, namun Pemkot menjelaskan sudah termasuk paket lisensi aplikasi dan garansi 3 tahun."
+          },
+          {
+            "item_name": "Rack Server Lokal Puskesmas",
+            "quantity_label": "5 Unit",
+            "paid_unit_price": "Rp 31.000.000",
+            "zone_benchmark_price": "Rp 29.500.000",
+            "status_badge": "Harga Wajar (+5,08%)",
+            "simple_note": "Harga server ini masih berada dalam batas kewajaran pasar untuk wilayah Kota Bekasi."
+          }
+        ],
+        "jargon_guide": [
+          {
+            "term": "SP2D-LS",
+            "meaning": "Surat perintah pencairan uang daerah yang ditransfer langsung ke rekening penyedia barang setelah pekerjaan selesai."
+          },
+          {
+            "term": "RUP",
+            "meaning": "Kode identitas paket belanja pemerintah yang diumumkan sebelum proses pembelian dilakukan."
+          },
+          {
+            "term": "KBKI",
+            "meaning": "Kode pengelompokan jenis barang/jasa standar nasional agar harga antar-daerah bisa dibandingkan secara adil."
+          }
+        ],
+        "generated_at": "2026-12-16T10:35:00+07:00"
       }
     }
     ```
@@ -4037,6 +3981,6 @@ Layanan HTTP REST & Server-Sent Events (SSE) asisten **AI Forensic Auditor** ber
     {
       "code": 404,
       "message": "Nota Kas tidak ditemukan",
-      "error": "RECEIPT_NOT_FOUND: Nota Kas yang dijadikan dasar penyusunan laporan tidak ditemukan"
+      "error": "RECEIPT_NOT_FOUND: Nota Kas tidak ditemukan atau belum tersedia untuk publik"
     }
     ```

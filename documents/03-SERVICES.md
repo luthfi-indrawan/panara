@@ -257,21 +257,24 @@ flowchart TD
 
 ### Domain 10: `ai` — `ai-auditor-service` (Fase 2 / V2)
 
-- **Tipe Layanan:** HTTP REST & Server-Sent Events (SSE) Streaming Service (_Synchronous_)
+- **Tipe Layanan:** HTTP REST Service (_Synchronous & Event-Driven Internal Webhook_)
 - **Fase Rilis:** Fase 2 (V2)
-- **Akses Database:** Menggunakan kredensial khusus **`PANARA_ai_ro`** (_Strict READ-ONLY_, tanpa akses ke tabel `users`, `admins`, `refresh_tokens`, dan `audit_logs`).
+- **Akses Database:** Menggunakan kredensial khusus **`PANARA_ai_ro`** (_Strict READ-ONLY_, tanpa akses ke tabel `users`, `admins`, `refresh_tokens`, `ingestion_jobs`, `feedback_votes`, dan `audit_logs`), serta berkomunikasi via HTTP internal ke `news-service` untuk pembuatan langsung **Civic News** (tanpa Redis).
 - **Deskripsi:**
-- **Apa itu:** Layanan asisten **AI Forensic Auditor** berbasis _Pure Tool-Calling_ dan _RAG_.
-- **Untuk apa:** Membantu warga merangkum anomali anggaran, membandingkan belanja antar-daerah dengan bahasa alami, menerjemahkan jargon birokrasi, dan menyusun draf surat pengawasan resmi (**PPID / SP4N-LAPOR!**).
-- **Bagaimana cara kerjanya:** Melakukan sanitasi _anti-prompt injection_, membatasi kuota harian per pengguna di Redis, memanggil LLM eksternal dengan definisi _tools_ yang mengeksekusi kueri terparameterisasi via role `PANARA_ai_ro` (batas waktu maksimal 5 detik per kueri), dan mengalirkan jawaban secara bertahap (_SSE streaming_).
+  - **Apa itu:** Layanan kecerdasan buatan **AI Forensic Auditor & Automated Civic Newsroom** berbasis arsitektur **Pure Tool-Calling** yang beroperasi tanpa ketergantungan Redis.
+  - **Untuk apa:**
+    1. **Automated Civic Newsroom:** Memeriksa keberadaan anomali pada transaksi Nota Kas yang dipicu oleh _PostgreSQL Trigger_ (`pg_net`), dan apabila terdeteksi anomali, langsung membuat serta memublikasikan artikel **Civic News** (`PUBLISHED`) secara otomatis tanpa proses draf.
+    2. **Contextual Forensic Co-Pilot:** Menyajikan rangkuman **Detail Nota Kas** dalam bahasa sehari-hari yang ramah bagi orang awam (termasuk penjelasan kewajaran harga zona dan terjemahan istilah birokrasi seperti SP2D, RUP, dan KBKI).
+  - **Bagaimana cara kerjanya:**
+    - **Alur Automated Civic Newsroom:** _PostgreSQL Trigger_ (`pg_net`) memanggil _endpoint_ internal `ai-auditor-service` saat Nota Kas dipublikasikan. Layanan memeriksa keberadaan item anomali (`HIGH_DEVIATION` / deviasi harga signifikan) melalui koneksi `PANARA_ai_ro`. Jika **tidak ada anomali**, proses berhenti. Jika **ada anomali** dan belum memiliki artikel berita pada `news_receipts`, agen AI menghimpun fakta via _Pure Tool-Calling_, menyusun artikel netral berbasis data, dan langsung menyimpannya sebagai berita **`PUBLISHED`** melalui `news-service` (tanpa draf).
+    - **Alur Contextual Forensic Co-Pilot:** Saat warga membuka halaman **Detail Nota Kas**, frontend memanggil _endpoint_ publik `GET /api/v1/ai/receipts/:id/summary`. Layanan membaca data terpublikasi via `PANARA_ai_ro` (dengan _in-memory cache_ ringan di proses Go untuk mencegah pemanggilan LLM berulang pada Nota Kas yang sama) dan menghasilkan rangkuman yang ramah untuk orang awam.
 
 #### Daftar HTTP Endpoint (`ai-auditor-service`)
 
-| Method | Endpoint Path                  | Hak Akses          | Deskripsi & Cara Kerja                                                                                                                                                         |
-| ------ | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST` | `/api/v1/ai/chat`              | User (Daily Quota) | Mengirim pertanyaan bahasa alami seputar anggaran atau meminta penjelasan jargon birokrasi; mengembalikan respons secara _streaming_ (`text/event-stream`).                    |
-| `GET`  | `/api/v1/ai/anomalies/summary` | User               | Mengambil ringkasan proaktif temuan deviasi harga tertinggi, indikasi pecah paket pengadaan, dan serapan rendah pada wilayah terpilih (`?region_code=32.75&fiscal_year=2026`). |
-| `POST` | `/api/v1/ai/draft-report`      | User               | Menyusun draf surat permohonan informasi publik (**PPID**) atau laporan pengaduan (**SP4N-LAPOR!**) berdasarkan fakta `receipt_id` yang belum diklarifikasi.                   |
+| Method | Endpoint Path                                     | Hak Akses                      | Deskripsi & Cara Kerja                                                                                                                                                                                                                                                                                |
+| ------ | ------------------------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST` | `/internal/v1/ai/forensic/check-and-publish-news` | Internal (`PostgreSQL pg_net`) | **`http-forensic-check-and-publish-news`** — Dipicu oleh _PostgreSQL Trigger_ (`pg_net`) untuk memeriksa apakah transaksi Nota Kas memiliki anomali; jika terdeteksi anomali, agen AI menghimpun fakta (`PANARA_ai_ro`) dan langsung membuat artikel **Civic News** berstatus `PUBLISHED` tanpa draf. |
+| `GET`  | `/api/v1/ai/receipts/:id/summary`                 | Public                         | **`http-get-receipt-layman-summary`** — Menghasilkan rangkuman isi **Detail Nota Kas**, penjelasan kewajaran harga terhadap standar zona, serta terjemahan istilah teknis birokrasi dalam bahasa yang sangat ramah untuk orang awam.                                                                  |
 
-> **Catatan Fitur \*"Uangmu Jadi Apa?" (Personal Tax Impact Simulator - V2)\_:**
+> **Catatan Fitur _"Uangmu Jadi Apa?" (Personal Tax Impact Simulator - V2)_:**
 > Kalkulator estimasi pajak pribadi (PPh 21 & PPN) dijalankan **100% di sisi browser (Client-Side)** demi menjaga privasi penghasilan warga sesuai UU PDP. Frontend cukup memanggil `GET /api/v1/receipts?region_code=...` pada `receipt-service` untuk memetakan nominal pajak hasil perhitungan lokal ke item Nota Kas nyata.

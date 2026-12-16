@@ -55,15 +55,16 @@ type Result struct {
 }
 
 type Controllers struct {
-	DB           *pgxpool.Pool
-	Storage      *storage.Client
-	JWT          *security.JWTManager
-	Config       *config.Config
-	Revoked      *security.RevocationStore
-	Limiter      *middleware.Limiter
-	oidcVerifier *oidc.IDTokenVerifier
-	oidcOnce     sync.Once
-	oidcErr      error
+	DB             *pgxpool.Pool
+	Storage        *storage.Client
+	JWT            *security.JWTManager
+	Config         *config.Config
+	Revoked        *security.RevocationStore
+	Limiter        *middleware.Limiter
+	oidcVerifier   *oidc.IDTokenVerifier
+	oidcOnce       sync.Once
+	oidcErr        error
+	aiSummaryCache sync.Map
 }
 
 func NewControllers(db *pgxpool.Pool, store *storage.Client, jwt *security.JWTManager, cfg *config.Config) *Controllers {
@@ -138,8 +139,10 @@ func (s *Controllers) Execute(ctx context.Context, op string, in Input) (Result,
 		return s.listIngestion(ctx, in)
 	case "ingestion.detail":
 		return s.ingestionDetail(ctx, in)
+	case "ingestion.status":
+		return s.updateIngestionStatus(ctx, in)
 	case "ingestion.sync":
-		return s.syncExternal(ctx, in)
+		return s.syncIngestionData(ctx, in)
 	case "news.public_list":
 		return s.listNews(ctx, in, false)
 	case "news.detail":
@@ -170,6 +173,10 @@ func (s *Controllers) Execute(ctx context.Context, op string, in Input) (Result,
 		return s.listAudit(ctx, in)
 	case "audit.entity":
 		return s.entityAudit(ctx, in)
+	case "ai.forensic_check_publish":
+		return s.forensicCheckAndPublishNews(ctx, in)
+	case "ai.receipt_summary":
+		return s.getReceiptLaymanSummary(ctx, in)
 	default:
 		return Result{}, fail(http.StatusNotImplemented, "Operasi belum tersedia", "NOT_IMPLEMENTED: Operasi ini tidak termasuk implementasi Fase 1")
 	}
@@ -186,8 +193,12 @@ func (s *Controllers) audit(ctx context.Context, in Input, action, entityType st
 		return fail(401, "Token tidak valid", "INVALID_SUBJECT: Klaim sub harus berupa UUID")
 	}
 	payload, _ := json.Marshal(diff)
+	var ipVal any
+	if strings.TrimSpace(in.IP) != "" {
+		ipVal = strings.TrimSpace(in.IP)
+	}
 	_, err = s.DB.Exec(ctx, `INSERT INTO audit_logs(admin_id,region_code,action,entity_type,entity_id,diff_payload,ip_address,user_agent) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-		adminID, deref(in.Claims.RegionCode), action, entityType, entityID, payload, in.IP, in.UserAgent)
+		adminID, deref(in.Claims.RegionCode), action, entityType, entityID, payload, ipVal, in.UserAgent)
 	return err
 }
 func deref(v *string) string {

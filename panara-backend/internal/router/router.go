@@ -61,6 +61,7 @@ func New(h *handler.Handler, jwtManager *security.JWTManager, c *controller.Cont
 		v1.POST("/admin/ingestion/upload", auth, admin(), h.Execute("ingestion.upload"))
 		v1.GET("/admin/ingestion/jobs", auth, admin(), h.Execute("ingestion.list"))
 		v1.GET("/admin/ingestion/jobs/:id", auth, admin(), h.Execute("ingestion.detail"))
+		v1.PATCH("/admin/ingestion/jobs/:id/status", auth, admin(), h.Execute("ingestion.status"))
 
 		v1.GET("/news", h.Execute("news.public_list"))
 		v1.GET("/news/:slug", h.Execute("news.detail"))
@@ -78,11 +79,14 @@ func New(h *handler.Handler, jwtManager *security.JWTManager, c *controller.Cont
 
 		v1.GET("/admin/audit-logs", auth, admin(), h.Execute("audit.list"))
 		v1.GET("/audit-logs/entities/:entity_id", h.Execute("audit.entity"))
+
+		v1.GET("/ai/receipts/:id/summary", h.Execute("ai.receipt_summary"))
 	}
 	internalV1 := r.Group("/internal/v1")
 	internalV1.POST("/audit-logs", internal, h.Execute("audit.create"))
 	internalV1.POST("/budgets/refresh", internalOrAdmin, h.Execute("budgets.refresh"))
-	internalV1.POST("/ingestion/sync-external", internalOrAdmin, h.Execute("ingestion.sync"))
+	internalV1.POST("/ingestion/sync-data", internal, h.Execute("ingestion.sync"))
+	internalV1.POST("/ai/forensic/check-and-publish-news", internal, h.Execute("ai.forensic_check_publish"))
 	return r
 }
 

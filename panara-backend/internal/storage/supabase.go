@@ -68,3 +68,71 @@ func (s *Client) Upload(ctx context.Context, bucket, originalName string, body i
 	}
 	return s.baseURL + "/storage/v1/object/public/" + url.PathEscape(bucket) + "/" + objectPath, nil
 }
+
+func (s *Client) Download(ctx context.Context, bucket, objectRef string) ([]byte, error) {
+	if s.baseURL == "" || s.serviceKey == "" {
+		return nil, fmt.Errorf("Supabase Storage is not configured")
+	}
+	targetBucket, objectPath, err := s.resolveBucketAndPath(bucket, objectRef)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := s.baseURL + "/storage/v1/object/" + url.PathEscape(targetBucket) + "/" + escapeObjectPath(objectPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.serviceKey)
+	req.Header.Set("apikey", s.serviceKey)
+
+	res, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return nil, fmt.Errorf("Supabase Storage download failed (%d): %s", res.StatusCode, string(b))
+	}
+	return io.ReadAll(res.Body)
+}
+
+func (s *Client) resolveBucketAndPath(defaultBucket, objectRef string) (string, string, error) {
+	ref := strings.TrimSpace(objectRef)
+	if ref == "" {
+		return "", "", fmt.Errorf("object path is empty")
+	}
+	if strings.HasPrefix(ref, "supabase://") {
+		trimmed := strings.TrimPrefix(ref, "supabase://")
+		parts := strings.SplitN(trimmed, "/", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return "", "", fmt.Errorf("invalid supabase storage URI: %s", ref)
+		}
+		return parts[0], parts[1], nil
+	}
+	publicPrefix := strings.TrimRight(s.baseURL, "/") + "/storage/v1/object/public/"
+	if strings.HasPrefix(ref, publicPrefix) {
+		trimmed := strings.TrimPrefix(ref, publicPrefix)
+		parts := strings.SplitN(trimmed, "/", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return "", "", fmt.Errorf("invalid public storage URL: %s", ref)
+		}
+		unescapedBucket, err := url.PathUnescape(parts[0])
+		if err != nil {
+			unescapedBucket = parts[0]
+		}
+		return unescapedBucket, parts[1], nil
+	}
+	if defaultBucket == "" {
+		return "", "", fmt.Errorf("target bucket is required")
+	}
+	return defaultBucket, strings.TrimLeft(ref, "/"), nil
+}
+
+func escapeObjectPath(objectPath string) string {
+	segments := strings.Split(strings.TrimLeft(objectPath, "/"), "/")
+	for i, seg := range segments {
+		segments[i] = url.PathEscape(seg)
+	}
+	return strings.Join(segments, "/")
+}

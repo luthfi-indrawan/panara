@@ -43,7 +43,7 @@ func (h *Handler) Execute(op string) gin.HandlerFunc {
 			}
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, max)
 			if err := c.Request.ParseMultipartForm(max); err != nil {
-				response.Error(c, 413, "Payload terlalu besar", "FILE_TOO_LARGE: Ukuran request melampaui batas")
+				response.Error(c, 413, "Unggahan berkas ditolak", "FILE_TOO_LARGE: Ukuran berkas melebihi batas maksimal")
 				return
 			}
 			if c.Request.MultipartForm != nil {
@@ -146,13 +146,14 @@ func validateRequest(op string, in controller.Input) (string, string) {
 		"budgets.upsert":       {"fiscal_year", "sector_code", "sector_name", "allocated_amount", "spent_amount"},
 		"budgets.update":       {"sector_name", "allocated_amount", "spent_amount"},
 		"receipts.create":      {"fiscal_year", "title", "vendor_name", "transaction_date", "items"},
+		"ingestion.status":     {"status"},
 		"news.create":          {"fiscal_year", "title", "summary", "content"},
 		"feedback.create":      {"category", "content", "captcha_token"},
 		"feedback.moderate":    {"status"},
 		"clarification.create": {"statement"},
 		"clarification.update": {"statement"},
 		"audit.create":         {"admin_id", "region_code", "action", "entity_type", "entity_id", "diff_payload"},
-		"ingestion.sync":       {"region_code", "fiscal_year"},
+		"ai.forensic_check_publish": {"receipt_id"},
 	}
 	for _, key := range required[op] {
 		value, exists := in.Body[key]

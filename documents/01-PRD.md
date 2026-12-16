@@ -79,8 +79,9 @@ Untuk mencegah _scope creep_ dan memastikan stabilitas fondasi data, pengembanga
 
 ### Lainnya
 
-1. **AI Forensic Auditor:**
-   - Pemindai anomali proaktif (_mark-up_, indikasi pecah paket pengadaan, serapan rendah), kueri anggaran berbasis bahasa alami (_Natural Language Query_), penerjemah jargon birokrasi, dan generator draf surat permohonan informasi publik (PPID / SP4N-LAPOR!).
+1. **AI Forensic Auditor & Automated Civic Newsroom:**
+   - **Automated Civic Newsroom (Event-Driven via PostgreSQL Trigger):** Pengecekan anomali otomatis yang dipicu langsung oleh _database trigger_ PostgreSQL (`pg_net`) setiap kali data Nota Kas dipublikasikan; apabila terdeteksi anomali harga (`HIGH_DEVIATION`), sistem langsung membuat dan memublikasikan artikel **Civic News** (`PUBLISHED`) secara otomatis tanpa melalui proses draf.
+   - **Contextual Forensic Co-Pilot (Rangkuman Nota Kas Ramah Awam):** Fitur rangkuman cerdas yang tertanam langsung pada halaman **Detail Nota Kas** untuk menyajikan ringkasan isi transaksi, kewajaran harga terhadap standar zona wilayah, serta penjelasan istilah birokrasi dalam bahasa sehari-hari yang mudah dipahami oleh masyarakat awam.
 2. **"Uangmu Jadi Apa?" (_Personal Tax Impact Simulator_):**
    - Kalkulator estimasi kontribusi pajak pribadi warga (PPh 21 & PPN) yang berjalan 100% di sisi klien (_client-side_, tanpa menyimpan data penghasilan pengguna ke server) dan memetakannya secara proporsional ke item-item Nota Kas nyata di wilayah pilihan pengguna.
 
@@ -135,21 +136,28 @@ $$\text{Price Deviation (\%)} = \left(\frac{\text{Harga Satuan} - \text{Adjusted
 ### 4.3 Tahap 3: Visualisasi Publik & Feedback-Clarification Loop
 
 1. **Interactive Macro Dashboard (Cached Aggregation):**
-   - Sankey Diagram aliran dana (Pusat $\rightarrow$ Daerah $\rightarrow$ Sektor) dan Peta Sebaran Indonesia (_Choropleth Map_) hingga level Kab/Kota disajikan melalui **PostgreSQL Materialized Views** yang di-_cache_ di **Redis** untuk menjamin respons cepat.
+   - Sankey Diagram aliran dana (Pusat $\rightarrow$ Daerah $\rightarrow$ Sektor) dan Peta Sebaran Indonesia (_Choropleth Map_) hingga level Kab/Kota disajikan melalui PostgreSQL Materialized Views (mv_macro_budget_summary) yang terindeks untuk menjamin respons cepat..
 2. **Nota Kas & Thread Akuntabilitas:**
    - Menampilkan daftar **Feedback Warga** (dapat diurutkan berdasarkan _upvote_ tertinggi atau terbaru).
    - Menampilkan kotak **Klarifikasi Resmi Instansi** yang disematkan (_pinned_) di bagian paling atas diskusi apabila Admin wilayah telah menerbitkan penjelasan resmi beserta dokumen pendukung.
 3. **Portal Civic News:**
    - Feed berita anggaran yang dapat difilter berdasarkan wilayah, tahun anggaran, dan kategori, serta tertaut langsung ke rincian Nota Kas program tersebut.
 
-### 4.4 Tahap 4: AI Forensic Auditor Agent (Fase 2)
+### 4.4 Tahap 4: AI Forensic Auditor & Automated Civic Newsroom (Fase 2)
 
-Asisten audit berbasis **Pure Tool-Calling** & **RAG** yang terhubung ke database PostgreSQL menggunakan kredensial khusus berhak akses `READ-ONLY`:
+Integrasi kecerdasan buatan pada **PANARA** berbasis **Pure Tool-Calling** yang terhubung ke database PostgreSQL melalui kredensial khusus berhak akses `READ-ONLY` (`PANARA_ai_ro`) dan fungsi/API backend yang terparameterisasi (bukan _raw SQL generation_ dari LLM), dibagi menjadi dua alur kerja utama:
 
-1. **Proactive Anomaly Hunter:** Meringkas item belanja dengan deviasi harga tertinggi, indikasi pemecahan paket pengadaan (_split procurement_) pada vendor dan waktu yang berdekatan, atau rasio serapan rendah di wilayah yang sedang dibuka pengguna.
-2. **Natural Language Budget Query:** Menerjemahkan pertanyaan warga menjadi pemanggilan fungsi/API backend yang terparameterisasi (bukan _raw SQL generation_ dari LLM) untuk membandingkan data belanja antar-wilayah secara akurat.
-3. **Jargon & Document Simplifier:** Menjelaskan istilah teknis keuangan negara/daerah (seperti SILPA, DAK Fisik, Belanja Modal, SP2D) ke dalam bahasa sehari-hari.
-4. **Auto-Draft Laporan Pengawasan (PPID / SP4N-LAPOR!):** Menyusun draf surat permohonan informasi publik atau aduan resmi berbasis fakta Nota Kas apabila suatu item berdeviasi tinggi belum mendapatkan klarifikasi memadai melewati batas waktu SLA.
+#### 1. Automated Civic Newsroom (_Deteksi Anomali & Publikasi Berita Otomatis via PostgreSQL Trigger_)
+
+- **Pemicu Otomatis Berbasis PostgreSQL Trigger (`pg_net`):** Setiap kali data transaksi Nota Kas berstatus `PUBLISHED` masuk atau diperbarui, **PostgreSQL Trigger** secara asinkron memanggil _endpoint_ internal pengecekan anomali pada backend Go melalui ekstensi **`pg_net`** dengan membawa konteks `receipt_id` dan `region_code`.
+- **Pemeriksaan Anomali & Validasi Idempotensi:** Layanan melakukan pemeriksaan otomatis apakah Nota Kas tersebut mengandung item berdeviasi harga tinggi (`HIGH_DEVIATION`) atau indikasi anomali pengadaan. Jika **tidak ditemukan anomali**, proses berhenti tanpa membuat berita. Jika **terdeteksi anomali** (dan Nota Kas tersebut belum pernah dibuatkan beritanya), agen AI memanggil _tool_ pembacaan data (`READ-ONLY`) untuk menghimpun rincian Nota Kas, perbandingan harga satuan terhadap _Adjusted Benchmark_ zona wilayah, serta status klarifikasi instansi.
+- **Direct Auto-Publish Civic News (Tanpa Draf):** Berdasarkan fakta terverifikasi tersebut, AI menyusun artikel **Civic News** berformat jurnalistik netral berbasis data (memuat judul informatif, ringkasan temuan anomali, identitas OPD & nomor SP2D, serta tautan langsung ke `receipt_id` terkait) dan **langsung membuat serta memublikasikannya (`status = 'PUBLISHED'`)** ke portal publik tanpa melewati tahapan draf.
+
+#### 2. Contextual Forensic Co-Pilot (_Rangkuman Ramah Awam pada Detail Nota Kas_)
+
+Fitur asisten kontekstual yang tertanam langsung pada halaman **Detail Nota Kas** untuk membantu masyarakat umum memahami dokumen belanja pemerintah secara instan:
+
+- **Rangkuman Nota Kas Ramah Orang Awam:** Saat pengguna membuka halaman **Detail Nota Kas**, sistem menyajikan rangkuman transaksi dalam bahasa sehari-hari yang ringkas, jelas, dan bebas jargon birokrasi—menjelaskan instansi pelaksana belanja, barang/jasa yang dibeli, total nilai transaksi, perbandingan kewajaran harga satuan terhadap patokan zona wilayahnya (`ikk_index`), serta menerjemahkan istilah teknis keuangan negara/daerah (seperti SP2D, RUP, KBKI, dan Belanja Modal) agar mudah dicerna warga awam.
 
 ---
 
@@ -177,14 +185,13 @@ Seluruh nominal mata uang wajib menggunakan tipe data _fixed-point decimal_ (`NU
 - **Core Backend REST API:** **Golang** dengan _framework_ **Gin**, di-hosting pada **Google Cloud Run** (_stateless auto-scaling_).
 - **Data Ingestion & Scheduled Sync:** Layanan pemrosesan CSV menjadi _raw JSON_ di _storage_ serta penjadwalan _cron_ harian pukul `00.00 WIB` untuk menjalankan sinkronisasi permanen (`http-sync-ingestion-data`).
 - **Database Utama:** **PostgreSQL** (Google Cloud SQL) dengan ekstensi `pgvector` untuk pencarian kemiripan spesifikasi barang.
-- **In-Memory Store & Cache:** **Redis** (Google Cloud Memorystore) untuk caching agregasi Peta/Sankey, _rate limiting_, dan _token revocation list_.
 - **Penyimpanan Objek (_Object Storage_):** **Google Cloud Storage (GCS)** yang dipisah menjadi dua _bucket_:
   - `PANARA-raw-staging` (_Private_): Menyimpan berkas CSV mentah unggahan Admin serta berkas **raw JSON** hasil ekstraksi dan tinjauan pada tahap _staging_.
   - `PANARA-public-evidence` (_Public Read-Only_): Menyimpan lampiran bukti klarifikasi resmi yang telah melalui proses penyamaran data pribadi.
 - **Autentikasi & Otorisasi:**
-  - **Admin:** _Short-lived JWT Access Token_ (15 menit) + _Refresh Token Rotation_ yang tersimpan di Redis (memungkinkan pencabutan sesi instan jika akun diretas atau pejabat dimutasi) dengan klaim `role` dan `region_code`.
+  - **Admin:** _Short-lived JWT Access Token_ (15 menit) + _Refresh Token Rotation_ yang tersimpan di tabel refresh_tokens PostgreSQL (memungkinkan pencabutan sesi instan jika akun diretas atau pejabat dimutasi) dengan klaim `role` dan `region_code`.
   - **Warga:** OAuth 2.0 (Google/Email) + proteksi CAPTCHA pada titik aksi tulis.
-- **Integrasi Kecerdasan Buatan (Fase 2):** External LLM API melalui HTTPS SDK dengan mekanisme **Pure Tool-Calling** yang memanggil _endpoint_ `READ-ONLY` pada backend Go.
+- **Integrasi Kecerdasan Buatan (Fase 2):** External LLM API melalui HTTPS SDK dengan mekanisme **Pure Tool-Calling** yang dipicu secara _event-driven_ oleh **PostgreSQL Trigger (`pg_net`)** untuk publikasi otomatis _Civic News_ maupun dipanggil secara kontekstual melalui _endpoint_ `READ-ONLY` pada backend Go.
 
 ---
 
@@ -197,7 +204,7 @@ Seluruh nominal mata uang wajib menggunakan tipe data _fixed-point decimal_ (`NU
 
 ### 7.2 Keamanan & Mitigasi Penyalahgunaan (_Anti-Abuse_)
 
-- **Proteksi Anti-Bot / Anti-Buzzer:** Seluruh _endpoint_ tulis publik (`POST /feedbacks`, `POST /upvote`) dilindungi oleh _rate limiting_ berbasis kombinasi `user_id` dan IP address di Redis serta verifikasi CAPTCHA.
+- **Proteksi Anti-Bot / Anti-Buzzer:** Seluruh _endpoint_ tulis publik (`POST /feedbacks`, `POST /upvote`) dilindungi oleh rate limiting berbasis kombinasi user_id dan IP address pada level aplikasi/API Gateway.
 - **Pertahanan Prompt Injection & Kontrol Biaya AI:** Input teks pengguna dan isi _feedback_ publik disanitasi sebelum diproses oleh LLM. Setiap pengguna dibatasi kuota harian (_daily token/request quota_) untuk interaksi _AI Forensic Auditor_.
 - **Isolasi Yurisdiksi Ketat (_Middleware Enforcement_):** Setiap permintaan mutasi data dari Admin wajib melewati _middleware_ validasi yang mencocokkan `claims.region_code` pada JWT dengan `region_code` target entitas di database.
 
