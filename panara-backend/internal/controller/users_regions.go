@@ -355,6 +355,7 @@ func (s *Controllers) regionTree(ctx context.Context, in Input) (Result, error) 
 		return Result{}, err
 	}
 	defer rows.Close()
+
 	all := map[string]*Region{}
 	for rows.Next() {
 		v := &Region{}
@@ -364,19 +365,34 @@ func (s *Controllers) regionTree(ctx context.Context, in Input) (Result, error) 
 		v.Children = []Region{}
 		all[v.Code] = v
 	}
+	if err := rows.Err(); err != nil {
+		return Result{}, err
+	}
+
 	codes := make([]string, 0, len(all))
 	for code := range all {
 		codes = append(codes, code)
 	}
 	sort.Strings(codes)
-	for _, code := range codes {
-		v := all[code]
+
+	// Proses dari level terdalam (kota/kabupaten) ke atas (provinsi -> nasional)
+	// supaya saat provinsi di-copy ke parent, Children-nya sudah terisi.
+	for i := len(codes) - 1; i >= 0; i-- {
+		v := all[codes[i]]
 		if v.Parent != nil {
 			if parent := all[*v.Parent]; parent != nil {
 				parent.Children = append(parent.Children, *v)
 			}
 		}
 	}
+
+	// Balik urutan Children agar tetap ascending (mis. 11.01, 11.02, dst.)
+	for _, v := range all {
+		for l, r := 0, len(v.Children)-1; l < r; l, r = l+1, r-1 {
+			v.Children[l], v.Children[r] = v.Children[r], v.Children[l]
+		}
+	}
+
 	roots := []Region{}
 	for _, code := range codes {
 		v := all[code]
@@ -384,7 +400,8 @@ func (s *Controllers) regionTree(ctx context.Context, in Input) (Result, error) 
 			roots = append(roots, *v)
 		}
 	}
-	return Result{Status: 200, Message: "Pohon hierarki wilayah berhasil diambil", Data: roots}, rows.Err()
+
+	return Result{Status: 200, Message: "Pohon hierarki wilayah berhasil diambil", Data: roots}, nil
 }
 func (s *Controllers) regionDetail(ctx context.Context, in Input) (Result, error) {
 	code := in.Params["region_code"]

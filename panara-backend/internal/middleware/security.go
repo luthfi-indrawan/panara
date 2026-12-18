@@ -61,6 +61,7 @@ func Authenticate(jwtManager *security.JWTManager, revoked *security.RevocationS
 		c.Next()
 	}
 }
+
 func RequireRole(role string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		claims, ok := GetClaims(c)
@@ -71,6 +72,7 @@ func RequireRole(role string) gin.HandlerFunc {
 		c.Next()
 	}
 }
+
 func InternalToken(expected string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
@@ -93,7 +95,7 @@ func InternalOrAdmin(expected string, jwtManager *security.JWTManager, revoked *
 		if strings.HasPrefix(authHeader, "Bearer ") {
 			claims, err := jwtManager.Parse(header)
 			if err == nil && claims.Role == "ADMIN" && !revoked.IsRevoked(claims.ID) {
-				subjectID, err := uuid.Parse(claims.Subject) // or pass claims.Subject directly if admins.id accepts string
+				subjectID, err := uuid.Parse(claims.Subject)
 				if err == nil {
 					var active bool
 					var currentRegion string
@@ -109,6 +111,7 @@ func InternalOrAdmin(expected string, jwtManager *security.JWTManager, revoked *
 		response.Error(c, http.StatusUnauthorized, "Autentikasi internal/Admin diperlukan", "UNAUTHORIZED: Endpoint hanya untuk layanan internal atau Admin")
 	}
 }
+
 func GetClaims(c *gin.Context) (*security.Claims, bool) {
 	v, ok := c.Get(ClaimsKey)
 	if !ok {
@@ -117,6 +120,7 @@ func GetClaims(c *gin.Context) (*security.Claims, bool) {
 	claims, ok := v.(*security.Claims)
 	return claims, ok
 }
+
 func OptionalClaims(jwtManager *security.JWTManager, revoked *security.RevocationStore) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.GetHeader("Authorization")
@@ -128,9 +132,36 @@ func OptionalClaims(jwtManager *security.JWTManager, revoked *security.Revocatio
 		c.Next()
 	}
 }
-func SetRefreshCookie(c *gin.Context, raw string, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{Name: "panara_refresh_token", Value: raw, Path: "/api/v1/auth", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: 7 * 24 * 60 * 60})
+
+// Pakai SameSite=None hanya saat Secure=true supaya browser menerima cookie lintas site.
+func refreshCookieSameSite(secure bool) http.SameSite {
+	if secure {
+		return http.SameSiteNoneMode
+	}
+	return http.SameSiteLaxMode
 }
+
+func SetRefreshCookie(c *gin.Context, raw string, secure bool) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     "panara_refresh_token",
+		Value:    raw,
+		Path:     "/api/v1/auth",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: refreshCookieSameSite(secure),
+		MaxAge:   7 * 24 * 60 * 60,
+	})
+}
+
 func ClearRefreshCookie(c *gin.Context, secure bool) {
-	http.SetCookie(c.Writer, &http.Cookie{Name: "panara_refresh_token", Value: "", Path: "/api/v1/auth", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: -1, Expires: time.Unix(1, 0)})
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     "panara_refresh_token",
+		Value:    "",
+		Path:     "/api/v1/auth",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: refreshCookieSameSite(secure),
+		MaxAge:   -1,
+		Expires:  time.Unix(1, 0),
+	})
 }
