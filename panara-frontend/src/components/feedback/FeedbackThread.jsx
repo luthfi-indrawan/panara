@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ThumbsUp, MessageSquarePlus, ShieldAlert } from "lucide-react";
@@ -22,8 +22,7 @@ import { Modal } from "@/components/ui/Modal";
 
 export function FeedbackThread({
   targetType, // 'receipt' | 'news'
-  targetId, // receipt UUID or news UUID
-  targetSlug, // news slug (for GET /news/:slug/feedbacks)
+  targetId, // receipt UUID atau news UUID (juga dipakai sebagai :slug pada GET /news/:slug/feedbacks)
   ownerRegionCode,
   onAdminClarifyClick,
 }) {
@@ -39,20 +38,30 @@ export function FeedbackThread({
   const [newCategory, setNewCategory] = useState("PERTANYAAN");
   const [content, setContent] = useState("");
   const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
   const [formError, setFormError] = useState("");
 
   const [moderateTarget, setModerateTarget] = useState(null);
   const [modReason, setModReason] = useState("");
 
-  const queryKey = [
-    "feedbacks",
-    targetType,
-    targetId,
-    targetSlug,
-    category,
-    sortBy,
-    page,
-  ];
+  useEffect(() => {
+    setPage(1);
+  }, [targetType, targetId]);
+
+  const handleCaptchaVerify = useCallback((token) => {
+    setCaptchaToken(token);
+  }, []);
+
+  const handleCaptchaExpire = useCallback(() => {
+    setCaptchaToken("");
+  }, []);
+
+  const resetCaptcha = () => {
+    setCaptchaToken("");
+    setCaptchaResetKey((prev) => prev + 1);
+  };
+
+  const queryKey = ["feedbacks", targetType, targetId, category, sortBy, page];
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey,
@@ -67,30 +76,44 @@ export function FeedbackThread({
         return feedbackService.listReceiptFeedbacks(targetId, params);
       }
       return feedbackService.listNewsFeedbacks(
-        { slug: targetSlug, newsId: targetId },
+        { slug: targetId, newsId: targetId },
         params,
       );
     },
-    enabled: Boolean(targetId || targetSlug),
+    enabled: Boolean(targetId),
   });
+
+  const invalidateThread = () =>
+    queryClient.invalidateQueries({
+      queryKey: ["feedbacks", targetType, targetId],
+    });
 
   const createMutation = useMutation({
     mutationFn: (payload) => feedbackService.createFeedback(payload),
     onSuccess: () => {
       setContent("");
-      setCaptchaToken("");
       setFormError("");
-      queryClient.invalidateQueries({ queryKey: ["feedbacks", targetType] });
+      setPage(1);
+      resetCaptcha();
+      invalidateThread();
     },
-    onError: (err) => setFormError(extractApiError(err).display),
+    onError: (err) => {
+      setFormError(extractApiError(err).display);
+      // Token Turnstile sekali pakai — refresh challenge tanpa remount widget
+      resetCaptcha();
+    },
   });
 
   const upvoteMutation = useMutation({
     mutationFn: (feedbackId) => feedbackService.toggleUpvote(feedbackId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["feedbacks", targetType] });
-    },
+    onSuccess: invalidateThread,
   });
+
+  const closeModerateModal = () => {
+    setModerateTarget(null);
+    setModReason("");
+    moderateMutation.reset();
+  };
 
   const moderateMutation = useMutation({
     mutationFn: ({ id, reason }) =>
@@ -99,9 +122,8 @@ export function FeedbackThread({
         moderation_reason: reason,
       }),
     onSuccess: () => {
-      setModerateTarget(null);
-      setModReason("");
-      queryClient.invalidateQueries({ queryKey: ["feedbacks", targetType] });
+      closeModerateModal();
+      invalidateThread();
     },
   });
 
@@ -109,6 +131,10 @@ export function FeedbackThread({
     e.preventDefault();
     if (!isAuthenticated) {
       navigate("/masuk");
+      return;
+    }
+    if (!targetId) {
+      setFormError("ID dokumen target tidak ditemukan.");
       return;
     }
     if (content.trim().length < 5) {
@@ -214,8 +240,10 @@ export function FeedbackThread({
             rows={3}
           />
           <CaptchaWidget
-            onVerify={setCaptchaToken}
-            onExpire={() => setCaptchaToken("")}
+            onVerify={handleCaptchaVerify}
+            onExpire={handleCaptchaExpire}
+            onError={handleCaptchaExpire}
+            resetKey={captchaResetKey}
           />
           {formError && (
             <p className="text-xs text-anomaly-high">{formError}</p>
@@ -289,7 +317,7 @@ export function FeedbackThread({
               <div className="flex-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2 mb-1.5">
                   <Badge variant={categoryBadgeVariant(fb.category)}>
-                    {fb.category.replaceAll("_", " ")}
+                    {fb.category?.replaceAll("_", " ") || ""}
                   </Badge>
                   <span className="text-xs font-semibold text-ink-primary">
                     {fb.author?.full_name || "Warga"}
@@ -324,7 +352,7 @@ export function FeedbackThread({
 
       <Modal
         open={Boolean(moderateTarget)}
-        onClose={() => setModerateTarget(null)}
+        onClose={closeModerateModal}
         title="Moderasi Masukan Warga"
         subtitle="Status akan diubah menjadi HIDDEN_MODERATION dan dicatat di log audit."
       >
@@ -341,7 +369,7 @@ export function FeedbackThread({
             </p>
           )}
           <div className="flex justify-end gap-2">
-            <Button variant="subtle" onClick={() => setModerateTarget(null)}>
+            <Button variant="subtle" onClick={closeModerateModal}>
               Batal
             </Button>
             <Button

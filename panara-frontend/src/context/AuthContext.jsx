@@ -11,6 +11,18 @@ import { getRegionLevelFromCode } from "@/lib/utils";
 
 const AuthContext = createContext(null);
 
+// Cegah StrictMode menembak /auth/refresh dua kali dan memicu REUSE_DETECTED.
+let inFlightBootstrapRefresh = null;
+
+function requestBootstrapRefresh() {
+  if (!inFlightBootstrapRefresh) {
+    inFlightBootstrapRefresh = api.post("/auth/refresh").finally(() => {
+      inFlightBootstrapRefresh = null;
+    });
+  }
+  return inFlightBootstrapRefresh;
+}
+
 function decodeJwtPayload(token) {
   try {
     const parts = token.split(".");
@@ -65,7 +77,8 @@ export function AuthProvider({ children }) {
     setAccessToken(token);
     setAccessTokenState(token);
     const claims = decodeJwtPayload(token);
-    const resolvedRole = actorRole || claims?.role || null;
+    const rawRole = actorRole || claims?.role || null;
+    const resolvedRole = rawRole ? String(rawRole).toUpperCase() : null;
     const resolvedRegion =
       actorProfile?.region?.region_code || claims?.region_code || null;
     setRole(resolvedRole);
@@ -79,30 +92,75 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     setOnSessionExpired(clearAuth);
     let mounted = true;
+
     async function bootstrap() {
       try {
-        const res = await api.post("/auth/refresh", {});
-        const token = res?.data?.result?.access_token;
-        if (token && mounted) {
-          const claims = decodeJwtPayload(token);
-          const detectedRole = claims?.role || null;
-          setAccessToken(token);
-          setAccessTokenState(token);
-          setRole(detectedRole);
-          setRegionCode(claims?.region_code || null);
-          try {
-            await fetchProfileByRole(detectedRole);
-          } catch {
-            // Profile fetch failed but token may still be cleared if revoked
+        const res = await requestBootstrapRefresh();
+        if (!mounted) return;
+
+        const result = res?.data?.result;
+        const token = result?.access_token;
+
+        if (!token) {
+          if (import.meta.env.DEV) {
+            console.warn(
+              "[Auth] /auth/refresh tanpa result.access_token:",
+              res?.data,
+            );
+          }
+          clearAuth();
+          return;
+        }
+
+        const claims = decodeJwtPayload(token);
+        const rawRole =
+          claims?.role ||
+          result?.role ||
+          result?.actor_type ||
+          (result?.admin ? "ADMIN" : result?.user ? "USER" : null);
+        const detectedRole = rawRole ? String(rawRole).toUpperCase() : null;
+
+        if (!detectedRole) {
+          if (import.meta.env.DEV) {
+            console.warn("[Auth] Klaim role / actor_type tidak ditemukan:", {
+              claims,
+              result,
+            });
+          }
+          clearAuth();
+          return;
+        }
+
+        setAccessToken(token);
+        setAccessTokenState(token);
+        setRole(detectedRole);
+        setRegionCode(claims?.region_code || null);
+
+        try {
+          await fetchProfileByRole(detectedRole);
+        } catch (profileErr) {
+          if (import.meta.env.DEV && mounted) {
+            console.warn(
+              "[Auth] Gagal memuat profil setelah refresh:",
+              profileErr,
+            );
           }
         }
-      } catch {
-        // No active session cookie — guest mode
-        if (mounted) clearAuth();
+      } catch (err) {
+        if (!mounted) return;
+        if (import.meta.env.DEV) {
+          console.warn(
+            "[Auth] Silent refresh gagal:",
+            err?.response?.status,
+            err?.response?.data || err?.message,
+          );
+        }
+        clearAuth();
       } finally {
         if (mounted) setIsBootstrapping(false);
       }
     }
+
     bootstrap();
     return () => {
       mounted = false;
@@ -133,7 +191,7 @@ export function AuthProvider({ children }) {
     try {
       await api.post("/auth/logout");
     } catch {
-      // Proceed clearing local memory even if server call fails
+      // Tetap bersihkan memori lokal walau server gagal
     } finally {
       clearAuth();
     }

@@ -25,4 +25,14 @@ export const userService = {
     const { data } = await api.patch(`/admins/${id}/status`, payload);
     return data.result;
   },
+
+  async uploadAvatar(file) {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const res = await api.post("/users/me/avatar", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    return res.data?.data ?? res.data;
+  },
 };

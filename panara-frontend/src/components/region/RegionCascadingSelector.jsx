@@ -7,7 +7,22 @@ export function RegionCascadingSelector({
   onChange,
   label = "Pilih Wilayah",
 }) {
-  const provinces = useMemo(() => tree?.children || [], [tree]);
+  const provinces = useMemo(() => {
+    if (!tree) return [];
+    if (Array.isArray(tree)) {
+      // Jika tree adalah array yang elemen pertamanya node root "00"
+      if (
+        tree.length === 1 &&
+        tree[0]?.region_code === "00" &&
+        Array.isArray(tree[0]?.children)
+      ) {
+        return tree[0].children;
+      }
+      // Jika tree langsung berisi daftar provinsi
+      return tree.filter((item) => item.region_code !== "00");
+    }
+    return tree.children || [];
+  }, [tree]);
 
   const { selectedProv, selectedCity } = useMemo(() => {
     if (!value || value === "00") return { selectedProv: "", selectedCity: "" };
@@ -19,7 +34,9 @@ export function RegionCascadingSelector({
 
   const cities = useMemo(() => {
     if (!selectedProv) return [];
-    const prov = provinces.find((p) => p.region_code === selectedProv);
+    const prov = provinces.find(
+      (p) => String(p.region_code) === String(selectedProv),
+    );
     return prov?.children || [];
   }, [provinces, selectedProv]);
 

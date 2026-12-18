@@ -180,7 +180,7 @@ export default function RegionExplorerPage() {
           <h2 className="text-xl font-semibold text-ink-primary">
             Rincian Anggaran per Sektor
           </h2>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-nowrap items-center gap-3">
             <Input
               placeholder="Cari kode/nama sektor..."
               value={q}
@@ -188,7 +188,7 @@ export default function RegionExplorerPage() {
                 setQ(e.target.value);
                 setPage(1);
               }}
-              className="w-56"
+              className="h-10 min-w-0 flex-1 sm:w-56 sm:flex-none"
             />
             <select
               value={`${sortBy}:${order}`}
@@ -198,7 +198,7 @@ export default function RegionExplorerPage() {
                 setOrder(ord);
                 setPage(1);
               }}
-              className="bg-pure-white border border-border-strong rounded-[2px] px-3 py-2 text-sm"
+              className="h-10 shrink-0 bg-pure-white border border-border-strong rounded-[2px] px-3 text-sm"
             >
               <option value="sector_code:asc">Kode Sektor (A–Z)</option>
               <option value="allocated_amount:desc">Pagu Terbesar</option>

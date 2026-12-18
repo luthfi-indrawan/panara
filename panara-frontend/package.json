@@ -20,6 +20,7 @@
     "echarts": "^6.1.0",
     "framer-motion": "^12.6.3",
     "gsap": "^3.12.7",
+    "leaflet": "^1.9.4",
     "lenis": "^1.2.3",
     "lottie-react": "^2.4.1",
     "lucide-react": "^0.487.0",
