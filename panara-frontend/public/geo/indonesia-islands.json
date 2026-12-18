@@ -1,0 +1,384 @@
+{
+  "type": "FeatureCollection",
+  "name": "IndonesiaIslands",
+  "metadata": {
+    "description": "Data GeoJSON pulau-pulau utama Indonesia dan titik koordinat pin wilayah untuk visualisasi ECharts offline.",
+    "province_centers": {
+      "11": {
+        "name": "Aceh",
+        "coords": [96.7494, 4.6951]
+      },
+      "12": {
+        "name": "Sumatera Utara",
+        "coords": [99.1451, 2.1154]
+      },
+      "13": {
+        "name": "Sumatera Barat",
+        "coords": [100.8, -0.7399]
+      },
+      "14": {
+        "name": "Riau",
+        "coords": [101.7068, 0.2933]
+      },
+      "15": {
+        "name": "Jambi",
+        "coords": [102.4381, -1.6101]
+      },
+      "16": {
+        "name": "Sumatera Selatan",
+        "coords": [104.7458, -3.3194]
+      },
+      "17": {
+        "name": "Bengkulu",
+        "coords": [102.2655, -3.5778]
+      },
+      "18": {
+        "name": "Lampung",
+        "coords": [105.4068, -4.5586]
+      },
+      "19": {
+        "name": "Kep. Bangka Belitung",
+        "coords": [106.4406, -2.7411]
+      },
+      "21": {
+        "name": "Kepulauan Riau",
+        "coords": [104.5245, 0.9188]
+      },
+      "31": {
+        "name": "DKI Jakarta",
+        "coords": [106.8456, -6.2088]
+      },
+      "32": {
+        "name": "Jawa Barat",
+        "coords": [107.6191, -6.9175]
+      },
+      "33": {
+        "name": "Jawa Tengah",
+        "coords": [110.1403, -7.151]
+      },
+      "34": {
+        "name": "DI Yogyakarta",
+        "coords": [110.4262, -7.8754]
+      },
+      "35": {
+        "name": "Jawa Timur",
+        "coords": [112.2384, -7.5361]
+      },
+      "36": {
+        "name": "Banten",
+        "coords": [106.064, -6.4058]
+      },
+      "51": {
+        "name": "Bali",
+        "coords": [115.1889, -8.4095]
+      },
+      "52": {
+        "name": "Nusa Tenggara Barat",
+        "coords": [117.3616, -8.6529]
+      },
+      "53": {
+        "name": "Nusa Tenggara Timur",
+        "coords": [121.0794, -8.6574]
+      },
+      "61": {
+        "name": "Kalimantan Barat",
+        "coords": [111.4753, -0.2788]
+      },
+      "62": {
+        "name": "Kalimantan Tengah",
+        "coords": [113.3824, -1.6815]
+      },
+      "63": {
+        "name": "Kalimantan Selatan",
+        "coords": [115.2838, -3.0926]
+      },
+      "64": {
+        "name": "Kalimantan Timur",
+        "coords": [116.4194, 0.5387]
+      },
+      "65": {
+        "name": "Kalimantan Utara",
+        "coords": [116.216, 3.0731]
+      },
+      "71": {
+        "name": "Sulawesi Utara",
+        "coords": [123.975, 0.6247]
+      },
+      "72": {
+        "name": "Sulawesi Tengah",
+        "coords": [121.4456, -1.43]
+      },
+      "73": {
+        "name": "Sulawesi Selatan",
+        "coords": [119.9741, -3.6688]
+      },
+      "74": {
+        "name": "Sulawesi Tenggara",
+        "coords": [122.1746, -4.1449]
+      },
+      "75": {
+        "name": "Gorontalo",
+        "coords": [122.4467, 0.6999]
+      },
+      "76": {
+        "name": "Sulawesi Barat",
+        "coords": [119.2321, -2.8441]
+      },
+      "81": {
+        "name": "Maluku",
+        "coords": [130.1453, -3.2385]
+      },
+      "82": {
+        "name": "Maluku Utara",
+        "coords": [127.8088, 1.5709]
+      },
+      "91": {
+        "name": "Papua",
+        "coords": [138.0804, -4.2699]
+      },
+      "92": {
+        "name": "Papua Barat",
+        "coords": [133.1747, -1.3361]
+      },
+      "93": {
+        "name": "Papua Selatan",
+        "coords": [140.4, -7.8]
+      },
+      "94": {
+        "name": "Papua Tengah",
+        "coords": [136.5, -3.5]
+      },
+      "95": {
+        "name": "Papua Pegunungan",
+        "coords": [139.0, -4.2]
+      },
+      "96": {
+        "name": "Papua Barat Daya",
+        "coords": [131.5, -0.9]
+      }
+    },
+    "island_groups": [
+      {
+        "id": "SUMATERA",
+        "name": "Sumatera",
+        "coords": [101.5, -0.5],
+        "prefixes": ["11", "12", "13", "14", "15", "16", "17", "18", "19", "21"]
+      },
+      {
+        "id": "JAWA",
+        "name": "Jawa & Bali",
+        "coords": [109.8, -7.2],
+        "prefixes": ["31", "32", "33", "34", "35", "36", "51"]
+      },
+      {
+        "id": "NUSA_TENGGARA",
+        "name": "Nusa Tenggara",
+        "coords": [119.5, -8.7],
+        "prefixes": ["52", "53"]
+      },
+      {
+        "id": "KALIMANTAN",
+        "name": "Kalimantan",
+        "coords": [114.2, -0.3],
+        "prefixes": ["61", "62", "63", "64", "65"]
+      },
+      {
+        "id": "SULAWESI",
+        "name": "Sulawesi",
+        "coords": [121.0, -2.0],
+        "prefixes": ["71", "72", "73", "74", "75", "76"]
+      },
+      {
+        "id": "MALUKU_PAPUA",
+        "name": "Maluku & Papua",
+        "coords": [134.5, -3.2],
+        "prefixes": ["81", "82", "91", "92", "93", "94", "95", "96"]
+      }
+    ]
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Sumatera",
+        "island_id": "SUMATERA"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [95.3, 5.5],
+            [97.2, 5.1],
+            [99.1, 3.5],
+            [100.8, 2.1],
+            [102.5, 0.8],
+            [103.9, -0.6],
+            [104.8, -2.1],
+            [105.9, -4.3],
+            [105.6, -5.8],
+            [104.5, -5.9],
+            [103.2, -4.7],
+            [101.8, -3.1],
+            [100.3, -1.2],
+            [98.7, 0.7],
+            [97.1, 2.4],
+            [95.6, 4.0],
+            [95.3, 5.5]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Jawa",
+        "island_id": "JAWA"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [105.5, -6.4],
+            [106.8, -6.0],
+            [108.6, -6.5],
+            [110.5, -6.7],
+            [112.5, -6.9],
+            [114.4, -7.8],
+            [114.3, -8.6],
+            [112.2, -8.3],
+            [110.2, -8.1],
+            [108.0, -7.7],
+            [106.2, -7.3],
+            [105.5, -6.4]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Bali & Nusa Tenggara",
+        "island_id": "NUSA_TENGGARA"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [114.6, -8.2],
+            [116.6, -8.2],
+            [118.8, -8.4],
+            [121.6, -8.3],
+            [124.2, -8.6],
+            [123.6, -9.7],
+            [121.1, -8.9],
+            [118.4, -8.9],
+            [116.1, -8.9],
+            [114.5, -8.7],
+            [114.6, -8.2]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Kalimantan",
+        "island_id": "KALIMANTAN"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [108.9, 1.8],
+            [111.5, 1.2],
+            [114.2, 2.2],
+            [116.8, 3.6],
+            [117.9, 2.8],
+            [118.5, 1.1],
+            [117.5, -0.5],
+            [116.4, -2.6],
+            [114.5, -3.6],
+            [111.8, -3.3],
+            [109.7, -2.2],
+            [108.8, -0.2],
+            [108.9, 1.8]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Sulawesi",
+        "island_id": "SULAWESI"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [119.3, 0.9],
+            [121.5, 1.2],
+            [124.9, 1.5],
+            [124.5, 0.3],
+            [122.4, -0.1],
+            [121.3, -1.2],
+            [123.2, -1.6],
+            [122.9, -3.4],
+            [121.6, -4.8],
+            [120.2, -4.0],
+            [119.4, -5.4],
+            [118.8, -3.3],
+            [119.1, -1.1],
+            [119.3, 0.9]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Maluku",
+        "island_id": "MALUKU_PAPUA"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [127.0, 1.9],
+            [128.7, 1.4],
+            [128.3, -0.6],
+            [130.8, -2.8],
+            [129.4, -3.8],
+            [126.9, -3.3],
+            [126.2, -1.1],
+            [127.0, 1.9]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Papua",
+        "island_id": "MALUKU_PAPUA"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [131.0, -0.8],
+            [134.1, -0.9],
+            [136.5, -1.9],
+            [140.9, -2.6],
+            [141.0, -8.3],
+            [138.6, -8.2],
+            [136.2, -5.3],
+            [133.4, -4.2],
+            [132.1, -2.9],
+            [131.0, -0.8]
+          ]
+        ]
+      }
+    }
+  ]
+}

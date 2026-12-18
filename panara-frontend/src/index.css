@@ -1,0 +1,153 @@
+@import "tailwindcss";
+@import "lenis/dist/lenis.css";
+@import "@fontsource/public-sans/400.css";
+@import "@fontsource/public-sans/500.css";
+@import "@fontsource/public-sans/600.css";
+@import "@fontsource/public-sans/700.css";
+
+@theme {
+  /* Canvas */
+  --color-warm-white: #FAF8F4;
+  --color-pure-white: #FFFFFF;
+  --color-paper-receipt: #FCFBF7;
+  --color-surface-subtle: #F3EFE8;
+  --color-surface-navy-deep: #0B1628;
+
+  /* Ink */
+  --color-ink-primary: #111318;
+  --color-ink-secondary: #4A4F5A;
+  --color-ink-muted: #737885;
+  --color-ink-inverse: #FAF8F4;
+
+  /* Brand */
+  --color-navy: #0F2544;
+  --color-navy-hover: #16335E;
+  --color-navy-soft: #EBF0F6;
+  --color-gold: #B8892E;
+  --color-gold-bright: #C99A3B;
+  --color-gold-soft: #F7F1E1;
+
+  /* Borders */
+  --color-hairline: #E4DFD5;
+  --color-border-strong: #C9C2B6;
+  --color-receipt-dash: #C4BEB2;
+
+  /* Semantic Data */
+  --color-allocated: #0F2544;
+  --color-spent: #1C5D4B;
+  --color-unspent: #8A8F99;
+  --color-normal: #1C5D4B;
+  --color-normal-bg: #EBF4F1;
+  --color-anomaly-high: #B42318;
+  --color-anomaly-high-bg: #FDECEC;
+  --color-anomaly-warn: #B45309;
+  --color-anomaly-warn-bg: #FEF3E2;
+  --color-clarified: #1D4ED8;
+  --color-clarified-bg: #EEF3FF;
+  --color-distinct-emphasis: #0E7490;
+
+  /* Typography */
+  --font-sans: "Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Radii */
+  --radius-editorial: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  /* Shadows */
+  --shadow-float-soft: 0 12px 32px -12px rgba(15, 37, 68, 0.08), 0 4px 12px -4px rgba(17, 19, 24, 0.04);
+  --shadow-receipt-paper: 0 18px 40px -16px rgba(17, 19, 24, 0.12), 0 2px 6px rgba(17, 19, 24, 0.04);
+  --shadow-popover: 0 16px 40px -8px rgba(15, 37, 68, 0.14);
+
+  /* Spacing helpers */
+  --spacing-container-public: 1280px;
+  --spacing-container-receipt: 460px;
+  --spacing-admin-sidebar: 248px;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-warm-white);
+    color: var(--color-ink-primary);
+    scroll-behavior: auto;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--color-warm-white);
+    color: var(--color-ink-primary);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Serrated bottom edge for physical ReceiptPaper */
+.receipt-serrated {
+  position: relative;
+}
+.receipt-serrated::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -10px;
+  height: 10px;
+  background:
+    linear-gradient(-45deg, transparent 7px, #FCFBF7 0) 0 0 / 14px 10px repeat-x,
+    linear-gradient(45deg, transparent 7px, #FCFBF7 0) 0 0 / 14px 10px repeat-x;
+  filter: drop-shadow(0 4px 4px rgba(17, 19, 24, 0.06));
+}
+
+/* Editorial prose styling for sanitized Civic News HTML */
+.civic-prose {
+  font-size: 0.96875rem;
+  line-height: 1.78;
+  color: #2B303A;
+}
+.civic-prose p {
+  margin-bottom: 1.15rem;
+}
+.civic-prose h2 {
+  font-size: 1.375rem;
+  font-weight: 600;
+  color: #111318;
+  margin: 1.75rem 0 0.75rem;
+}
+.civic-prose h3 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: #111318;
+  margin: 1.4rem 0 0.6rem;
+}
+.civic-prose ul, .civic-prose ol {
+  margin: 0.75rem 0 1.2rem 1.5rem;
+}
+.civic-prose ul { list-style-type: disc; }
+.civic-prose ol { list-style-type: decimal; }
+.civic-prose blockquote {
+  border-left: 3px solid #B8892E;
+  padding-left: 1rem;
+  margin: 1.25rem 0;
+  color: #4A4F5A;
+  font-style: italic;
+}
+.civic-prose a {
+  color: #0F2544;
+  text-decoration: underline;
+  text-decoration-color: #B8892E;
+  text-underline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
